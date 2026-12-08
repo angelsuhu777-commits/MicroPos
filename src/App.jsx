@@ -20,7 +20,7 @@ function money(value,currency="INR"){try{return new Intl.NumberFormat(undefined,
 function today(){return new Date().toISOString().slice(0,10);}
 function Field({label,children,...props}){return <label className="field"><span>{label}</span>{children||<input {...props}/>}</label>}
 function Empty({title="Nothing here yet",text="Add your first record to get started."}){return <div className="empty"><strong>{title}</strong><small>{text}</small></div>}
-function Modal({title,onClose,children}){return <div className="modal-backdrop" onMouseDown={onClose}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h3>{title}</h3><button className="icon-button" onClick={onClose}>×</button></div>{children}</div></div>}
+function Modal({title,onClose,children,className=""}){return <div className="modal-backdrop" onMouseDown={onClose}><div className={"modal"+(className?" "+className:"")} onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h3>{title}</h3><button className="icon-button" onClick={onClose}>×</button></div>{children}</div></div>}
 function Stat({label,value,sub}){return <div className="stat-card"><span>{label}</span><strong>{value}</strong><small>{sub}</small></div>}
 
 function NavIcon({name}){
@@ -146,21 +146,230 @@ function Inventory({data,setData,settings,apiMode}){
  return <div className="page"><div className="page-head"><div><p className="eyebrow">INVENTORY</p><h2>Stock control</h2><p>Every movement should have a quantity, reason, timestamp and user.</p></div></div>{notice&&<div className="alert">{notice}</div>}<div className="stats-grid"><Stat label="Items" value={data.products.length} sub="Active products"/><Stat label="Low stock" value={data.products.filter(x=>Number(x.stock)<=Number(x.min_stock)).length} sub="Needs attention"/><Stat label="Out of stock" value={data.products.filter(x=>Number(x.stock)<=0).length} sub="Immediate action"/><Stat label="Stock units" value={data.products.reduce((s,x)=>s+Number(x.stock||0),0)} sub="Across demo store"/></div><section className="card form-card"><h3>Stock adjustment</h3><div className="form-grid three"><Field label="Product"><select value={selected} onChange={e=>setSelected(e.target.value)}>{data.products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><Field label="Quantity (+ / −)" type="number" value={qty} onChange={e=>setQty(e.target.value)} placeholder="10 or -2"/><Field label="Reason" value={reason} onChange={e=>setReason(e.target.value)} placeholder="Opening correction, damage…"/></div><button className="primary" onClick={adjust}>Apply adjustment</button></section><section className="card"><div className="section-title"><div><h3>Current stock</h3><small>Store-level balances. Import CSV columns: product_id or SKU or product name, quantity, reason.</small></div><CsvTools rows={data.products.map(p=>({product_id:p.id,name:p.name,sku:p.sku||"",stock:p.stock,min_stock:p.min_stock||0}))} filename="inventory.csv" onImport={importInventory}/></div><div className="table-wrap"><table><thead><tr><th>Product</th><th>Stock</th><th>Minimum</th><th>Status</th></tr></thead><tbody>{data.products.map(p=><tr key={p.id}><td>{p.name}</td><td><strong>{p.stock}</strong></td><td>{p.min_stock}</td><td>{Number(p.stock)<=0?<span className="danger">Out of stock</span>:Number(p.stock)<=Number(p.min_stock)?<span className="warning">Low stock</span>:<span className="success">Healthy</span>}</td></tr>)}</tbody></table></div></section></div>
 }
 
+function ledgerMoney(value,currency){
+ return value===undefined||value===null||value===""?"—":(currency||"INR")+" "+String(value);
+}
+function ledgerDate(value){
+ if(!value)return "—";
+ const raw=String(value);
+ const date=new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw)?raw+"T00:00:00":raw);
+ return Number.isNaN(date.getTime())?raw:date.toLocaleDateString();
+}
+function ledgerTypeLabel(value){
+ return ({
+  opening_balance:"Opening balance",
+  invoice:"Invoice",
+  payment:"Payment",
+  sales_return:"Sales return/refund",
+  refund:"Refund",
+  purchase:"Purchase",
+  supplier_payment:"Supplier payment"
+ })[value]||String(value||"Transaction").replaceAll("_"," ");
+}
+function LedgerDetailsModal({kind,person,ledger,loading,error,apiMode,onClose,onRetry,settings}){
+ const isCustomer=kind==="Customers";
+ const balance=ledger&&(isCustomer?ledger.outstanding_balance:ledger.payable_balance);
+ const balanceLabel=isCustomer?"Current outstanding":"Current payable";
+ const transactions=ledger?.transactions||[];
+ const zero=value=>/^-?0+(?:\.0+)?$/.test(String(value??"0"));
+ return <Modal title={kind.slice(0,-1)+" ledger · "+person.name} onClose={onClose} className="ledger-modal">
+  {!apiMode?<div className="alert">A live API connection is required to view ledger balances. Demo mode does not generate financial transactions or balances.</div>
+   :loading?<div className="ledger-loading" role="status"><div className="spinner"/><span>Loading ledger…</span></div>
+   :error?<><div className="alert error" role="alert">{error}</div><button className="secondary" onClick={onRetry}>Retry</button></>
+   :!ledger?<Empty title="Ledger unavailable" text="The ledger response was empty. Try again."/ >
+   :<>
+    <div className="ledger-summary">
+     <div><small>Opening balance</small><strong>{ledgerMoney(ledger.opening_balance,settings.currency_code)}</strong></div>
+     <div><small>{balanceLabel}</small><strong>{ledgerMoney(balance,settings.currency_code)}</strong></div>
+    </div>
+    {transactions.length?<div className="table-wrap ledger-table-wrap"><table className="ledger-table"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Debit</th><th>Credit</th><th>Running balance</th></tr></thead><tbody>
+     {transactions.map((entry,index)=><tr key={entry.transaction_id||index}>
+      <td>{ledgerDate(entry.transaction_date)}</td>
+      <td>{ledgerTypeLabel(entry.transaction_type)}</td>
+      <td>{entry.reference_number||entry.reference||"—"}{entry.method&&<small>{entry.method}</small>}</td>
+      <td className="ledger-amount">{zero(entry.debit)?"—":ledgerMoney(entry.debit,settings.currency_code)}</td>
+      <td className="ledger-amount">{zero(entry.credit)?"—":ledgerMoney(entry.credit,settings.currency_code)}</td>
+      <td className="ledger-amount"><strong>{ledgerMoney(entry.running_balance,settings.currency_code)}</strong></td>
+     </tr>)}
+    </tbody></table></div>:<Empty title="No ledger transactions" text="No opening balance or transactions were returned for this account."/>}
+   </>}
+ </Modal>;
+}
+
+function SupplierPaymentModal({supplier,purchases,currency,apiMode,onClose,onSubmit}){
+ const [form,setForm]=useState({purchase_id:"",amount:"",payment_date:today(),method:"cash",reference:""});
+ const [error,setError]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [locked,setLocked]=useState(false);
+ const [idempotencyKey]=useState(()=>uid());
+ const submitLock=useRef(false);
+ const supplierPurchases=purchases.filter(p=>p.supplier_id===supplier.id);
+ const update=(key,value)=>setForm(current=>({...current,[key]:value}));
+ const close=()=>{if(!busy)onClose();};
+ const submit=async event=>{
+  event.preventDefault();
+  if(submitLock.current)return;
+  if(!apiMode){setError("A live API connection is required to record supplier payments.");return;}
+  const amount=form.amount.trim();
+  if(!/^\d{1,15}(?:\.\d{1,4})?$/.test(amount)||!/[1-9]/.test(amount)){
+   setError("Enter a positive amount with no more than 4 decimal places.");
+   return;
+  }
+  if(!form.payment_date){setError("Payment date is required.");return;}
+  submitLock.current=true;
+  setBusy(true);
+  setLocked(true);
+  setError("");
+  try{
+   await onSubmit({
+    purchase_id:form.purchase_id||null,
+    amount:amount,
+    payment_date:form.payment_date,
+    method:form.method,
+    reference:form.reference.trim()||null,
+    idempotency_key:idempotencyKey
+   });
+  }catch(e){setError(e.message||"Unable to record supplier payment.");}
+  finally{submitLock.current=false;setBusy(false);}
+ };
+ return <Modal title={"Record payment · "+supplier.name} onClose={close} className="supplier-payment-modal">
+  {!apiMode&&<div className="alert">A live API connection is required to record a supplier payment. No demo transaction will be created.</div>}
+  {error&&<div className="alert error" role="alert">{error}</div>}
+  <form className="form-card" onSubmit={submit}>
+   <div className="form-grid two">
+    <Field label="Purchase (optional)">
+     <select value={form.purchase_id} onChange={e=>update("purchase_id",e.target.value)} disabled={!apiMode||busy||locked}>
+      <option value="">Unallocated / supplier advance</option>
+      {supplierPurchases.map(p=><option key={p.id} value={p.id}>{p.purchase_number||p.id} · Total {ledgerMoney(p.total,currency)} · Paid {ledgerMoney(p.paid_total,currency)}</option>)}
+     </select>
+    </Field>
+    <Field label="Amount">
+     <input type="text" inputMode="decimal" autoComplete="off" placeholder="0.0000" value={form.amount} onChange={e=>update("amount",e.target.value)} disabled={!apiMode||busy||locked} required/>
+    </Field>
+    <Field label="Payment date">
+     <input type="date" value={form.payment_date} onChange={e=>update("payment_date",e.target.value)} disabled={!apiMode||busy||locked} required/>
+    </Field>
+    <Field label="Method">
+     <select value={form.method} onChange={e=>update("method",e.target.value)} disabled={!apiMode||busy||locked}>
+      <option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank</option><option value="other">Other</option>
+     </select>
+    </Field>
+    <Field label="Reference (optional)">
+     <input type="text" maxLength="200" value={form.reference} onChange={e=>update("reference",e.target.value)} disabled={!apiMode||busy||locked}/>
+    </Field>
+   </div>
+   {locked&&error&&<p className="muted-copy">Retry uses the same idempotency key and payment details. Close this dialog to start a new payment.</p>}
+   <div className="modal-form-actions">
+    <button type="button" className="secondary" onClick={close} disabled={busy}>Cancel</button>
+    <button className="primary" disabled={!apiMode||busy}>{busy?"Recording…":locked?"Retry payment":"Record payment"}</button>
+   </div>
+  </form>
+ </Modal>;
+}
+
 function People({kind,data,setData,apiMode}){
  const isCustomer=kind==="Customers",items=isCustomer?data.customers:data.suppliers,setItems=isCustomer?"customers":"suppliers";
  const [form,setForm]=useState({name:"",phone:"",email:"",tax_id:""}),[q,setQ]=useState(""),[notice,setNotice]=useState(""),[showForm,setShowForm]=useState(false),[saving,setSaving]=useState(false);
+ const [ledgerTarget,setLedgerTarget]=useState(null),[ledger,setLedger]=useState(null),[ledgerLoading,setLedgerLoading]=useState(false),[ledgerError,setLedgerError]=useState("");
+ const [paymentTarget,setPaymentTarget]=useState(null);
+ const ledgerRequest=useRef(0);
  const list=items.filter(x=>(x.name+" "+(x.phone||"")+" "+(x.email||"")).toLowerCase().includes(q.toLowerCase()));
  const importPeople=async rows=>{
   let count=0;const errors=[];
-  for(let i=0;i<rows.length;i++){const row=rows[i],name=csvField(row,"name","customer_name","supplier_name");if(!name){errors.push("Row "+(i+2)+": name is required");continue;}
+  for(let i=0;i<rows.length;i++){
+   const row=rows[i],name=csvField(row,"name","customer_name","supplier_name");
+   if(!name){errors.push("Row "+(i+2)+": name is required");continue;}
    const payload={name,phone:csvField(row,"phone","mobile"),email:csvField(row,"email"),tax_id:csvField(row,"tax_id","gstin","taxid")||null};
-   try{if(apiMode){if(isCustomer)await api.createCustomer(payload);else await api.createSupplier(payload);}else{setData(d=>({...d,[setItems]:[...d[setItems],{...payload,id:uid(),created_at:new Date().toISOString()}]}));}count++;}catch(e){errors.push("Row "+(i+2)+": "+e.message);}
+   try{
+    if(apiMode){if(isCustomer)await api.createCustomer(payload);else await api.createSupplier(payload);}
+    else setData(d=>({...d,[setItems]:[...d[setItems],{...payload,id:uid(),created_at:new Date().toISOString()}]}));
+    count++;
+   }catch(e){errors.push("Row "+(i+2)+": "+e.message);}
   }
   if(apiMode){const r=isCustomer?await api.customers():await api.suppliers();setData(d=>({...d,[setItems]:r.items}));}
   return count+" "+kind.toLowerCase()+" record(s) imported."+(errors.length?" "+errors.slice(0,3).join("; "):"");
  };
- const save=async e=>{e.preventDefault();if(saving)return;if(!form.name.trim())return setNotice("Name is required.");const normalizedEmail=form.email.trim().toLowerCase();if(isCustomer&&normalizedEmail&&items.some(x=>(x.email||"").trim().toLowerCase()===normalizedEmail))return setNotice("A customer with this email already exists.");setSaving(true);setNotice("");try{const payload={...form,email:normalizedEmail||null};if(apiMode){isCustomer?await api.createCustomer(payload):await api.createSupplier(payload);const r=isCustomer?await api.customers():await api.suppliers();setData(d=>({...d,[setItems]:r.items}));}else setData(d=>({...d,[setItems]:[...d[setItems],{...payload,id:uid(),created_at:new Date().toISOString()}]}));setForm({name:"",phone:"",email:"",tax_id:""});setShowForm(false);setNotice((isCustomer?"Customer":"Supplier")+" saved successfully.");}catch(e){setNotice(e.message||"Unable to save record.");}finally{setSaving(false)}};
- return <div className="page"><div className="page-head"><div><p className="eyebrow">RELATIONSHIPS</p><h2>{kind}</h2><p>{isCustomer?"Customer profiles and transaction history.":"Supplier contacts and purchase history."}</p></div><div className="head-actions"><input className="searchbox" value={q} onChange={e=>setQ(e.target.value)} placeholder={"Search "+kind.toLowerCase()}/><button className="primary" onClick={()=>{setNotice("");setShowForm(true);}}>+ Add {isCustomer?"Customer":"Supplier"}</button></div></div>{notice&&<div className="alert">{notice}</div>}<section className="card"><div className="section-title"><div><h3>{list.length} {kind.toLowerCase()}</h3><small>Contact records for your business</small></div><CsvTools rows={list} filename={kind.toLowerCase()+".csv"} onImport={importPeople}/></div>{list.length?<div className="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>{isCustomer?"GSTIN":"GSTIN / Tax ID"}</th><th>Balance</th></tr></thead><tbody>{list.map(x=><tr key={x.id}><td><strong>{x.name}</strong></td><td>{x.phone||"—"}</td><td>{x.email||"—"}</td><td>{x.tax_id||"—"}</td><td>{money(x.opening_balance||0,data.settings.currency_code)}</td></tr>)}</tbody></table></div>:<Empty title={"No "+kind.toLowerCase()+" yet"} text={"Use Add "+(isCustomer?"Customer":"Supplier")+" to create the first record."}/>}</section>{showForm&&<Modal title={"Add "+(isCustomer?"customer":"supplier")} onClose={()=>setShowForm(false)}><form className="form-card" onSubmit={save}><p className="muted-copy">{isCustomer?"Save customer contact details for faster billing and transaction history.":"Save supplier details for purchase records and follow-up."}</p><div className="form-grid"><Field label="Name" value={form.name} required onChange={e=>setForm({...form,name:e.target.value})}/><Field label="Phone" type="tel" value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/><Field label="Email" type="email" value={form.email} required={isCustomer} onChange={e=>setForm({...form,email:e.target.value})}/><Field label={isCustomer?"GSTIN (optional)":"GSTIN / Tax ID (optional)"} value={form.tax_id} onChange={e=>setForm({...form,tax_id:e.target.value})}/></div><div className="modal-form-actions"><button type="button" className="secondary" onClick={()=>setShowForm(false)}>Cancel</button><button className="primary" disabled={saving}>{saving?"Saving…":"Save "+(isCustomer?"Customer":"Supplier")}</button></div></form></Modal>}</div>
+ const save=async e=>{
+  e.preventDefault();if(saving)return;
+  if(!form.name.trim())return setNotice("Name is required.");
+  const normalizedEmail=form.email.trim().toLowerCase();
+  if(isCustomer&&normalizedEmail&&items.some(x=>(x.email||"").trim().toLowerCase()===normalizedEmail))return setNotice("A customer with this email already exists.");
+  setSaving(true);setNotice("");
+  try{
+   const payload={...form,email:normalizedEmail||null};
+   if(apiMode){
+    if(isCustomer)await api.createCustomer(payload);else await api.createSupplier(payload);
+    const r=isCustomer?await api.customers():await api.suppliers();
+    setData(d=>({...d,[setItems]:r.items}));
+   }else setData(d=>({...d,[setItems]:[...d[setItems],{...payload,id:uid(),created_at:new Date().toISOString()}]}));
+   setForm({name:"",phone:"",email:"",tax_id:""});setShowForm(false);
+   setNotice((isCustomer?"Customer":"Supplier")+" saved successfully.");
+  }catch(e){setNotice(e.message||"Unable to save record.");}
+  finally{setSaving(false);}
+ };
+ const viewLedger=async person=>{
+  const requestId=++ledgerRequest.current;
+  setLedgerTarget(person);setLedger(null);setLedgerError("");setLedgerLoading(apiMode);
+  if(!apiMode)return;
+  try{
+   const result=isCustomer?await api.customerLedger(person.id):await api.supplierLedger(person.id);
+   if(requestId===ledgerRequest.current)setLedger(result);
+  }catch(e){if(requestId===ledgerRequest.current)setLedgerError(e.message||"Unable to load ledger.");}
+  finally{if(requestId===ledgerRequest.current)setLedgerLoading(false);}
+ };
+ const closeLedger=()=>{ledgerRequest.current++;setLedgerTarget(null);setLedger(null);setLedgerError("");setLedgerLoading(false);};
+ const submitSupplierPayment=async payload=>{
+  const supplier=paymentTarget;
+  if(!supplier)throw new Error("Select a supplier before recording payment.");
+  const result=await api.supplierPayment(supplier.id,payload);
+  setPaymentTarget(null);
+  setNotice(result.idempotent?"Payment was already recorded. Refreshing supplier ledger.":"Payment recorded. Refreshing supplier ledger.");
+  const requestId=++ledgerRequest.current;
+  setLedgerTarget(supplier);setLedger(null);setLedgerError("");setLedgerLoading(true);
+  try{
+   const [ledgerResult,suppliersResult,purchasesResult]=await Promise.all([
+    api.supplierLedger(supplier.id),api.suppliers(),api.purchaseList()
+   ]);
+   if(requestId!==ledgerRequest.current)return;
+   const refreshedSupplier=suppliersResult.items.find(item=>item.id===supplier.id)||supplier;
+   setData(d=>({...d,suppliers:suppliersResult.items,purchases:purchasesResult.items}));
+   setLedgerTarget(refreshedSupplier);setLedger(ledgerResult);
+   setNotice("Supplier payment recorded and ledger data refreshed.");
+  }catch(e){
+   if(requestId===ledgerRequest.current){
+    setLedgerError(e.message||"Unable to refresh ledger data.");
+    setNotice("Payment was recorded, but refreshed ledger data could not be loaded: "+(e.message||"request failed"));
+   }
+  }finally{if(requestId===ledgerRequest.current)setLedgerLoading(false);}
+ };
+ return <div className="page">
+  <div className="page-head"><div><p className="eyebrow">RELATIONSHIPS</p><h2>{kind}</h2><p>{isCustomer?"Customer profiles and transaction history.":"Supplier contacts and purchase history."}</p></div>
+   <div className="head-actions"><input className="searchbox" value={q} onChange={e=>setQ(e.target.value)} placeholder={"Search "+kind.toLowerCase()}/><button className="primary" onClick={()=>{setNotice("");setShowForm(true);}}>+ Add {isCustomer?"Customer":"Supplier"}</button></div>
+  </div>
+  {notice&&<div className="alert" role="status">{notice}</div>}
+  {!apiMode&&<div className="alert">Ledger balances and supplier payments require a live API connection. Demo mode does not generate financial history.</div>}
+  <section className="card">
+   <div className="section-title"><div><h3>{list.length} {kind.toLowerCase()}</h3><small>Contact records for your business</small></div><CsvTools rows={list} filename={kind.toLowerCase()+".csv"} onImport={importPeople}/></div>
+   {list.length?<div className="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>{isCustomer?"GSTIN":"GSTIN / Tax ID"}</th><th>Opening balance</th><th className="actions">Actions</th></tr></thead><tbody>
+    {list.map(person=><tr key={person.id}>
+     <td><strong>{person.name}</strong></td><td>{person.phone||"—"}</td><td>{person.email||"—"}</td><td>{person.tax_id||"—"}</td>
+     <td>{apiMode?ledgerMoney(person.opening_balance,data.settings.currency_code):"Live API required"}</td>
+     <td><div className="people-actions">
+      <button type="button" className="secondary" onClick={()=>viewLedger(person)}>View Ledger</button>
+      {!isCustomer&&<button type="button" className="primary" onClick={()=>setPaymentTarget(person)}>Record Payment</button>}
+     </div></td>
+    </tr>)}
+   </tbody></table></div>:<Empty title={"No "+kind.toLowerCase()+" yet"} text={"Use Add "+(isCustomer?"Customer":"Supplier")+" to create the first record."}/>}
+  </section>
+  {showForm&&<Modal title={"Add "+(isCustomer?"customer":"supplier")} onClose={()=>setShowForm(false)}>
+   <form className="form-card" onSubmit={save}><p className="muted-copy">{isCustomer?"Save customer contact details for faster billing and transaction history.":"Save supplier details for purchase records and follow-up."}</p>
+    <div className="form-grid"><Field label="Name" value={form.name} required onChange={e=>setForm({...form,name:e.target.value})}/><Field label="Phone" type="tel" value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/><Field label="Email" type="email" value={form.email} required={isCustomer} onChange={e=>setForm({...form,email:e.target.value})}/><Field label={isCustomer?"GSTIN (optional)":"GSTIN / Tax ID (optional)"} value={form.tax_id} onChange={e=>setForm({...form,tax_id:e.target.value})}/></div>
+    <div className="modal-form-actions"><button type="button" className="secondary" onClick={()=>setShowForm(false)}>Cancel</button><button className="primary" disabled={saving}>{saving?"Saving…":"Save "+(isCustomer?"Customer":"Supplier")}</button></div>
+   </form>
+  </Modal>}
+  {ledgerTarget&&<LedgerDetailsModal kind={kind} person={ledgerTarget} ledger={ledger} loading={ledgerLoading} error={ledgerError} apiMode={apiMode} onClose={closeLedger} onRetry={()=>viewLedger(ledgerTarget)} settings={data.settings}/>}
+  {paymentTarget&&<SupplierPaymentModal supplier={paymentTarget} purchases={data.purchases} currency={data.settings.currency_code} apiMode={apiMode} onClose={()=>setPaymentTarget(null)} onSubmit={submitSupplierPayment}/>}
+ </div>;
 }
 
 function Purchases({data,setData,settings,apiMode}){

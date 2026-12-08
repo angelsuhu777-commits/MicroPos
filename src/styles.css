@@ -533,6 +533,30 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .quick-action>b::before{content:"";display:block;width:18px;height:18px;border-top:3px solid currentColor;border-right:3px solid currentColor;transform:rotate(45deg);}
 @media(max-width:600px){.quick-action{grid-template-columns:40px minmax(0,1fr) 18px;column-gap:11px}.quick-action-icon{width:40px;height:40px;flex-basis:40px;border-radius:12px}.quick-action-icon svg{width:19px;height:19px;flex-basis:19px}}
 
+.people-actions{display:flex;justify-content:flex-end;align-items:center;gap:7px;min-width:190px}
+.people-actions button{margin:0!important;padding:9px 11px!important;font-size:12px;white-space:nowrap}
+.ledger-modal{width:min(1080px,calc(100vw - 32px))}
+.ledger-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0 18px}
+.ledger-summary>div{min-width:0;padding:14px;border:1px solid var(--line);border-radius:12px;background:#f8faff}
+.ledger-summary small,.ledger-summary strong{display:block}
+.ledger-summary small{color:var(--muted);font-size:11px;margin-bottom:6px}
+.ledger-summary strong{font-size:16px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ledger-table-wrap{max-height:min(62vh,650px);overflow:auto;touch-action:pan-x}
+.ledger-table{min-width:860px}
+.ledger-table th,.ledger-table td{white-space:nowrap}
+.ledger-table th:nth-last-child(-n+3),.ledger-table td:nth-last-child(-n+3){text-align:right}
+.ledger-table .ledger-amount{font-variant-numeric:tabular-nums}
+.ledger-loading{min-height:180px;display:flex;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
+.ledger-loading .spinner{min-height:30px}
+.supplier-payment-modal .form-card{margin-bottom:0}
+@media(max-width:620px){
+ .people-actions{align-items:stretch;flex-direction:column;min-width:145px}
+ .people-actions button{width:100%}
+ .ledger-summary{grid-template-columns:minmax(0,1fr)}
+ .ledger-modal{width:calc(100vw - 20px)}
+ .ledger-table-wrap{max-height:55vh}
+}
+
 /* Quiet dashboard action icons: match the compact, subtle navigation icon treatment. */
 .quick-action-icon{background:transparent!important;color:#64748b!important;border-radius:10px!important;}
 .quick-action-icon svg{stroke-width:1.55!important;}

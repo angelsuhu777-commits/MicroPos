@@ -98,6 +98,7 @@ create table if not exists suppliers(
  name text not null, phone text, email text, tax_id text, address jsonb not null default '{}'::jsonb,
  notes text, opening_balance numeric(19,4) not null default 0, created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
+create unique index if not exists ux_suppliers_org_id on suppliers(organization_id,id);
 create table if not exists invoices(
  id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id),
  store_id uuid not null references stores(id), customer_id uuid references customers(id),
@@ -147,6 +148,15 @@ create table if not exists suppliers_purchases(
  tax_total numeric(19,4) not null default 0, total numeric(19,4) not null default 0,
  paid_total numeric(19,4) not null default 0, created_by uuid references users(id),
  created_at timestamptz not null default now(), unique(organization_id,store_id,purchase_number)
+);
+create unique index if not exists ux_suppliers_purchases_org_id_supplier on suppliers_purchases(organization_id,id,supplier_id);
+create table if not exists supplier_payments(
+ id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id),
+ supplier_id uuid not null, purchase_id uuid, amount numeric(19,4) not null check(amount>0),
+ payment_date date not null, method text not null, reference text, idempotency_key text not null,
+ created_by uuid references users(id), created_at timestamptz not null default now(),
+ foreign key(organization_id,supplier_id) references suppliers(organization_id,id),
+ foreign key(organization_id,purchase_id,supplier_id) references suppliers_purchases(organization_id,id,supplier_id)
 );
 create table if not exists purchase_items(
  id uuid primary key default gen_random_uuid(), purchase_id uuid not null references suppliers_purchases(id) on delete restrict,
@@ -228,6 +238,9 @@ create index if not exists idx_stock_balance_product on stock_balances(organizat
 create index if not exists idx_invoices_org_date on invoices(organization_id,created_at);
 create index if not exists idx_payments_invoice on payments(invoice_id,created_at);
 create index if not exists idx_purchases_org_date on suppliers_purchases(organization_id,created_at);
+create unique index if not exists ux_supplier_payments_idempotency on supplier_payments(organization_id,idempotency_key);
+create index if not exists idx_supplier_payments_org_supplier_date on supplier_payments(organization_id,supplier_id,payment_date);
+create index if not exists idx_supplier_payments_org_purchase on supplier_payments(organization_id,purchase_id);
 create index if not exists idx_audit_org_date on audit_logs(organization_id,created_at);
 create index if not exists idx_notifications_user on notifications(user_id,read_at,created_at);
 create index if not exists idx_offline_status on offline_operations(organization_id,status,created_at);
