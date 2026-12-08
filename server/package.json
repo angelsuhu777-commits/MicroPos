@@ -6,7 +6,11 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "migrate": "node src/migrate.js"
+    "migrate": "node src/migration-runner.js",
+    "migrate:status": "node src/migration-runner.js status",
+    "migrate:plan": "node src/migration-runner.js plan",
+    "migrate:up": "node src/migration-runner.js up",
+    "test": "node --test"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
