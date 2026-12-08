@@ -563,3 +563,5 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 
 /* Keep Upgrade hidden until payment checkout is ready. */
 .upgrade-button{display:none!important;}
+
+.customer-payment-modal .form-card{margin-bottom:0}

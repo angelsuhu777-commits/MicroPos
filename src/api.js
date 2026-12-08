@@ -52,6 +52,7 @@ export const api={
   customers:(q="")=>request("/api/customers?q="+encodeURIComponent(q)),
   createCustomer:(body)=>request("/api/customers",{method:"POST",body:JSON.stringify(body)}),
   customerLedger:(id)=>request("/api/customers/"+encodeURIComponent(id)+"/ledger"),
+  customerPayment:(id,body)=>request("/api/customers/"+encodeURIComponent(id)+"/payments",{method:"POST",body:JSON.stringify(body)}),
   suppliers:(q="")=>request("/api/suppliers?q="+encodeURIComponent(q)),
   createSupplier:(body)=>request("/api/suppliers",{method:"POST",body:JSON.stringify(body)}),
   supplierLedger:(id)=>request("/api/suppliers/"+encodeURIComponent(id)+"/ledger"),

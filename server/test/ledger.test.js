@@ -170,7 +170,7 @@ test("customer ledger includes each completed refund once and excludes incomplet
   assert.notEqual(routeEnd, -1);
 
   const route = source.slice(routeStart, routeEnd);
-  assert.match(route, /from returns r where r\.organization_id=\$1 and r\.customer_id=\$2 and r\.status='completed'/);
+  assert.match(route, /from returns r join invoices i on i\.id=r\.invoice_id and i\.organization_id=r\.organization_id where r\.organization_id=\$1 and r\.customer_id=\$2 and r\.status='completed'/);
   assert.match(route, /from refund_transactions rt join returns r on r\.id=rt\.return_id and r\.organization_id=rt\.organization_id/);
   assert.match(route, /r\.status='completed' and rt\.status='completed'/);
   assert.match(route, /'refund','Refund',rt\.amount,0::numeric/);
@@ -183,6 +183,26 @@ test("customer ledger includes each completed refund once and excludes incomplet
   }
 });
 
+test("customer payments and existing invoice payments reduce balances; advances can create credit", () => {
+ const transactions=calculateLedger([
+  {transaction_id:"invoice",transaction_type:"invoice",transaction_date:"2026-03-01",created_at:"2026-03-01T08:00:00.000Z",debit:"100.0000",credit:"0"},
+  {transaction_id:"legacy-payment",transaction_type:"payment",transaction_date:"2026-03-01",created_at:"2026-03-01T09:00:00.000Z",debit:"0",credit:"20.0000"},
+  {transaction_id:"customer-payment",transaction_type:"customer_payment",transaction_date:"2026-03-02",created_at:"2026-03-02T09:00:00.000Z",debit:"0",credit:"30.0000"},
+  {transaction_id:"advance",transaction_type:"customer_payment",transaction_date:"2026-03-03",created_at:"2026-03-03T09:00:00.000Z",debit:"0",credit:"75.0000"}
+ ]);
+ assert.deepEqual(transactions.map(x=>x.running_balance),["100.0000","80.0000","50.0000","-25.0000"]);
+});
+test("customer ledger excludes draft and cancelled invoices",async()=>{
+ const source=await fs.readFile(new URL("../src/server.js",import.meta.url),"utf8");
+ const start=source.indexOf('app.get("/api/customers/:id/ledger"');
+ const end=source.indexOf('app.post("/api/customers/:id/payments"',start);
+ assert.notEqual(start,-1);assert.notEqual(end,-1);
+ const route=source.slice(start,end);
+ assert.ok(route.includes("i.status in ('issued','partially_paid','paid','refunded')"));
+ assert.equal(route.includes("i.status<>'cancelled'"),false);
+ assert.ok(route.includes("from customer_payments cp"));
+ assert.ok(route.includes("from payments p join invoices i"));
+});
 test("normalizes exact positive amounts and rejects unsupported precision", () => {
   assert.equal(normalizePositiveAmount("00012.3400"), "12.3400");
   assert.equal(normalizePositiveAmount(12.34), "12.3400");

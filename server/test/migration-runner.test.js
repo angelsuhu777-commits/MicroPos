@@ -63,10 +63,16 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const checksum = createHash("sha256").update(migration, "utf8").digest("hex");
+  const customerMigration = await fs.readFile(
+    new URL("../migrations/0002_create_customer_payments.sql", import.meta.url),
+    "utf8"
+  );
+  const customerChecksum = createHash("sha256").update(customerMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
-  assert.match(result.stdout, /Discovered repository migration files: 1/);
+  assert.match(result.stdout, /Discovered repository migration files: 2/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
+  assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -77,8 +83,9 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 1/);
+  assert.match(result.stdout, /Discovered repository migration files: 2/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });

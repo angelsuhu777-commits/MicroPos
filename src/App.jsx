@@ -267,6 +267,41 @@ function SupplierPaymentModal({supplier,purchases,currency,apiMode,onClose,onSub
  </Modal>;
 }
 
+
+function CustomerPaymentModal({customer,invoices,currency,apiMode,onClose,onSubmit}){
+ const [form,setForm]=useState({invoice_id:"",amount:"",payment_date:today(),method:"cash",reference:""});
+ const [error,setError]=useState(""),[busy,setBusy]=useState(false),[locked,setLocked]=useState(false);
+ const [idempotencyKey]=useState(()=>uid());const submitLock=useRef(false);
+ const customerInvoices=invoices.filter(x=>x.customer_id===customer.id&&["issued","partially_paid"].includes(x.status)&&Number(x.grand_total??x.total??0)>Number(x.paid_total??x.paid??0));
+ const update=(key,value)=>setForm(current=>({...current,[key]:value}));
+ const submit=async event=>{
+  event.preventDefault();if(submitLock.current)return;
+  if(!apiMode){setError("A live API connection is required to record customer payments.");return;}
+  const amount=form.amount.trim();
+  if(!/^[0-9]{1,15}(?:\.[0-9]{1,4})?$/.test(amount)||!/[1-9]/.test(amount)){setError("Enter a positive amount with no more than 4 decimal places.");return;}
+  if(!form.payment_date){setError("Payment date is required.");return;}
+  submitLock.current=true;setBusy(true);setLocked(true);setError("");
+  try{await onSubmit({invoice_id:form.invoice_id||null,amount,payment_date:form.payment_date,method:form.method,reference:form.reference.trim()||null,idempotency_key:idempotencyKey});}
+  catch(e){setError(e.message||"Unable to record customer payment.");}
+  finally{submitLock.current=false;setBusy(false);}
+ };
+ return <Modal title={"Record payment · "+customer.name} onClose={()=>{if(!busy)onClose();}} className="customer-payment-modal">
+  {!apiMode&&<div className="alert">A live API connection is required to record a customer payment. No demo transaction will be created.</div>}
+  {error&&<div className="alert error" role="alert">{error}</div>}
+  <form className="form-card" onSubmit={submit}>
+   <div className="form-grid two">
+    <Field label="Invoice (optional)"><select value={form.invoice_id} onChange={e=>update("invoice_id",e.target.value)} disabled={!apiMode||busy||locked}><option value="">Unallocated / customer advance</option>{customerInvoices.map(i=><option key={i.id} value={i.id}>{i.invoice_number||i.id} · Total {ledgerMoney(i.grand_total??i.total,currency)} · Due {ledgerMoney(Math.max(0,Number(i.grand_total??i.total??0)-Number(i.paid_total??i.paid??0)),currency)}</option>)}</select></Field>
+    <Field label="Amount"><input type="text" inputMode="decimal" placeholder="0.0000" value={form.amount} onChange={e=>update("amount",e.target.value)} disabled={!apiMode||busy||locked} required/></Field>
+    <Field label="Payment date"><input type="date" value={form.payment_date} onChange={e=>update("payment_date",e.target.value)} disabled={!apiMode||busy||locked} required/></Field>
+    <Field label="Method"><select value={form.method} onChange={e=>update("method",e.target.value)} disabled={!apiMode||busy||locked}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank</option><option value="other">Other</option></select></Field>
+    <Field label="Reference (optional)"><input type="text" maxLength="200" value={form.reference} onChange={e=>update("reference",e.target.value)} disabled={!apiMode||busy||locked}/></Field>
+   </div>
+   {locked&&error&&<p className="muted-copy">Retry uses the same idempotency key and payment details. Close this dialog to start a new payment.</p>}
+   <div className="modal-form-actions"><button type="button" className="secondary" onClick={()=>{if(!busy)onClose();}} disabled={busy}>Cancel</button><button className="primary" disabled={!apiMode||busy}>{busy?"Recording…":locked?"Retry payment":"Record payment"}</button></div>
+  </form>
+ </Modal>;
+}
+
 function People({kind,data,setData,apiMode}){
  const isCustomer=kind==="Customers",items=isCustomer?data.customers:data.suppliers,setItems=isCustomer?"customers":"suppliers";
  const [form,setForm]=useState({name:"",phone:"",email:"",tax_id:""}),[q,setQ]=useState(""),[notice,setNotice]=useState(""),[showForm,setShowForm]=useState(false),[saving,setSaving]=useState(false);
@@ -342,6 +377,21 @@ function People({kind,data,setData,apiMode}){
    }
   }finally{if(requestId===ledgerRequest.current)setLedgerLoading(false);}
  };
+ const submitCustomerPayment=async payload=>{
+  const customer=paymentTarget;if(!customer)throw new Error("Select a customer before recording payment.");
+  const result=await api.customerPayment(customer.id,payload);setPaymentTarget(null);
+  setNotice(result.idempotent?"Payment was already recorded. Refreshing customer ledger.":"Payment recorded. Refreshing customer ledger.");
+  const requestId=++ledgerRequest.current;setLedgerTarget(customer);setLedger(null);setLedgerError("");setLedgerLoading(true);
+  try{
+   const [ledgerResult,customersResult,invoicesResult]=await Promise.all([api.customerLedger(customer.id),api.customers(),api.invoices()]);
+   if(requestId!==ledgerRequest.current)return;
+   const refreshed=customersResult.items.find(item=>item.id===customer.id)||customer;
+   setData(d=>({...d,customers:customersResult.items,sales:invoicesResult.items}));
+   setLedgerTarget(refreshed);setLedger(ledgerResult);setNotice("Customer payment recorded and ledger data refreshed.");
+  }catch(e){if(requestId===ledgerRequest.current){setLedgerError(e.message||"Unable to refresh ledger data.");setNotice("Payment was recorded, but refreshed ledger data could not be loaded: "+(e.message||"request failed"));}}
+  finally{if(requestId===ledgerRequest.current)setLedgerLoading(false);}
+ };
+
  return <div className="page">
   <div className="page-head"><div><p className="eyebrow">RELATIONSHIPS</p><h2>{kind}</h2><p>{isCustomer?"Customer profiles and transaction history.":"Supplier contacts and purchase history."}</p></div>
    <div className="head-actions"><input className="searchbox" value={q} onChange={e=>setQ(e.target.value)} placeholder={"Search "+kind.toLowerCase()}/><button className="primary" onClick={()=>{setNotice("");setShowForm(true);}}>+ Add {isCustomer?"Customer":"Supplier"}</button></div>
@@ -356,7 +406,7 @@ function People({kind,data,setData,apiMode}){
      <td>{apiMode?ledgerMoney(person.opening_balance,data.settings.currency_code):"Live API required"}</td>
      <td><div className="people-actions">
       <button type="button" className="secondary" onClick={()=>viewLedger(person)}>View Ledger</button>
-      {!isCustomer&&<button type="button" className="primary" onClick={()=>setPaymentTarget(person)}>Record Payment</button>}
+      <button type="button" className="primary" onClick={()=>setPaymentTarget(person)}>Record Payment</button>
      </div></td>
     </tr>)}
    </tbody></table></div>:<Empty title={"No "+kind.toLowerCase()+" yet"} text={"Use Add "+(isCustomer?"Customer":"Supplier")+" to create the first record."}/>}
@@ -368,7 +418,10 @@ function People({kind,data,setData,apiMode}){
    </form>
   </Modal>}
   {ledgerTarget&&<LedgerDetailsModal kind={kind} person={ledgerTarget} ledger={ledger} loading={ledgerLoading} error={ledgerError} apiMode={apiMode} onClose={closeLedger} onRetry={()=>viewLedger(ledgerTarget)} settings={data.settings}/>}
-  {paymentTarget&&<SupplierPaymentModal supplier={paymentTarget} purchases={data.purchases} currency={data.settings.currency_code} apiMode={apiMode} onClose={()=>setPaymentTarget(null)} onSubmit={submitSupplierPayment}/>}
+  {paymentTarget&&(isCustomer
+   ?<CustomerPaymentModal customer={paymentTarget} invoices={data.sales} currency={data.settings.currency_code} apiMode={apiMode} onClose={()=>setPaymentTarget(null)} onSubmit={submitCustomerPayment}/>
+   :<SupplierPaymentModal supplier={paymentTarget} purchases={data.purchases} currency={data.settings.currency_code} apiMode={apiMode} onClose={()=>setPaymentTarget(null)} onSubmit={submitSupplierPayment}/>
+  )}
  </div>;
 }
 
@@ -376,14 +429,31 @@ function Purchases({data,setData,settings,apiMode}){
  const [supplier,setSupplier]=useState(""),[product,setProduct]=useState(data.products[0]?.id||""),[qty,setQty]=useState(""),[cost,setCost]=useState(""),[paid,setPaid]=useState(""),[notice,setNotice]=useState("");
  const importPurchases=async rows=>{
   let count=0;const errors=[];
-  for(let i=0;i<rows.length;i++){const row=rows[i],identity=csvField(row,"product_id","sku","product","product_name","name");const itemProduct=data.products.find(x=>x.id===identity||String(x.sku||"").toLowerCase()===identity.toLowerCase()||x.name.toLowerCase()===identity.toLowerCase());const quantity=Number(csvField(row,"quantity","qty")),unitCost=Number(csvField(row,"unit_cost","purchase_price","cost"));const supplierName=csvField(row,"supplier_id","supplier");const itemSupplier=data.suppliers.find(x=>x.id===supplierName||x.name.toLowerCase()===supplierName.toLowerCase());
-   if(!itemProduct||!Number.isFinite(quantity)||quantity<=0||!Number.isFinite(unitCost)||unitCost<0){errors.push("Row "+(i+2)+": provide a valid product, positive quantity and unit cost");continue;}
-   try{if(apiMode){await api.purchases({supplier_id:itemSupplier?.id||undefined,currency_code:settings.currency_code,payment_method:"cash",payment_amount:Number(csvField(row,"paid","amount_paid")||0),items:[{product_id:itemProduct.id,quantity,unit_cost:unitCost,tax_rate:Number(csvField(row,"tax_rate")||0)}],idempotency_key:uid()});}else{const purchase={id:uid(),number:"PUR-"+String(data.purchases.length+count+1).padStart(6,"0"),supplier_id:itemSupplier?.id||null,total:quantity*unitCost,paid:Number(csvField(row,"paid","amount_paid")||0),created_at:new Date().toISOString(),product_name:itemProduct.name,quantity,unit_cost:unitCost};setData(d=>({...d,purchases:[...d.purchases,purchase],products:d.products.map(x=>x.id===itemProduct.id?{...x,stock:Number(x.stock||0)+quantity,purchase_price:unitCost}:x)}));}count++;}catch(e){errors.push("Row "+(i+2)+": "+e.message);}
+  for(let i=0;i<rows.length;i++){const row=rows[i],identity=csvField(row,"product_id","sku","product","product_name","name");const itemProduct=data.products.find(x=>x.id===identity||String(x.sku||"").toLowerCase()===identity.toLowerCase()||x.name.toLowerCase()===identity.toLowerCase());const quantity=Number(csvField(row,"quantity","qty")),unitCost=Number(csvField(row,"unit_cost","purchase_price","cost")),taxRate=Number(csvField(row,"tax_rate")||0),paymentAmount=Number(csvField(row,"paid","amount_paid")||0),purchaseTotal=quantity*unitCost*(1+taxRate/100);const supplierName=csvField(row,"supplier_id","supplier");const itemSupplier=data.suppliers.find(x=>x.id===supplierName||x.name.toLowerCase()===supplierName.toLowerCase());
+   if(!itemProduct||!Number.isFinite(quantity)||quantity<=0||!Number.isFinite(unitCost)||unitCost<0||!Number.isFinite(taxRate)||taxRate<0){errors.push("Row "+(i+2)+": provide a valid product, positive quantity and unit cost");continue;}if(!Number.isFinite(paymentAmount)||paymentAmount<0||paymentAmount>purchaseTotal+0.0000001){errors.push("Row "+(i+2)+": amount paid cannot exceed the purchase total");continue;}
+   try{if(apiMode){await api.purchases({supplier_id:itemSupplier?.id||undefined,currency_code:settings.currency_code,payment_method:"cash",payment_amount:paymentAmount,items:[{product_id:itemProduct.id,quantity,unit_cost:unitCost,tax_rate:taxRate}],idempotency_key:uid()});}else{const purchase={id:uid(),number:"PUR-"+String(data.purchases.length+count+1).padStart(6,"0"),supplier_id:itemSupplier?.id||null,total:purchaseTotal,paid:paymentAmount,created_at:new Date().toISOString(),product_name:itemProduct.name,quantity,unit_cost:unitCost};setData(d=>({...d,purchases:[...d.purchases,purchase],products:d.products.map(x=>x.id===itemProduct.id?{...x,stock:Number(x.stock||0)+quantity,purchase_price:unitCost}:x)}));}count++;}catch(e){errors.push("Row "+(i+2)+": "+e.message);}
   }
   if(apiMode){const [products,purchases]=await Promise.all([api.products(),api.purchaseList()]);setData(d=>({...d,products:products.items,purchases:purchases.items}));}
   return count+" purchase row(s) imported."+(errors.length?" "+errors.slice(0,3).join("; "):"");
  };
- const save=async e=>{e.preventDefault();if(!product||!qty||!cost)return setNotice("Product, quantity and unit cost are required.");try{const item={product_id:product,quantity:Number(qty),unit_cost:Number(cost),tax_rate:0};if(apiMode){await api.purchases({supplier_id:supplier||undefined,currency_code:settings.currency_code,payment_method:"cash",payment_amount:Number(paid||0),items:[item],idempotency_key:uid()});const r=await api.products();setData(d=>({...d,products:r.items}));}else{const p=data.products.find(x=>x.id===product),total=Number(qty)*Number(cost),purchase={id:uid(),number:"PUR-"+String(data.purchases.length+1).padStart(6,"0"),supplier_id:supplier,total,paid:Number(paid||0),created_at:new Date().toISOString(),product_name:p.name,quantity:Number(qty),unit_cost:Number(cost)};setData(d=>({...d,purchases:[...d.purchases,purchase],products:d.products.map(x=>x.id===product?{...x,stock:Number(x.stock)+Number(qty),purchase_price:Number(cost)}:x),movements:[...d.movements,{id:uid(),product_id:product,product_name:p.name,type:"purchase",quantity:Number(qty),reason:purchase.number,created_at:new Date().toISOString()}]}));}setQty("");setCost("");setPaid("");setNotice("Purchase received and stock updated.");}catch(e){setNotice(e.message)}};
+ const save=async e=>{
+  e.preventDefault();if(!product||!qty||!cost)return setNotice("Product, quantity and unit cost are required.");
+  const quantity=Number(qty),unitCost=Number(cost),payment=Number(paid||0),total=quantity*unitCost;
+  if(!Number.isFinite(quantity)||quantity<=0||!Number.isFinite(unitCost)||unitCost<0||!Number.isFinite(payment)||payment<0)return setNotice("Enter valid purchase quantities and amounts.");
+  if(payment>total+0.0000001)return setNotice("Amount paid cannot exceed the purchase total.");
+  try{
+   const item={product_id:product,quantity,unit_cost:unitCost,tax_rate:0};
+   if(apiMode){
+    await api.purchases({supplier_id:supplier||undefined,currency_code:settings.currency_code,payment_method:"cash",payment_amount:payment,items:[item],idempotency_key:uid()});
+    const [products,purchases]=await Promise.all([api.products(),api.purchaseList()]);
+    setData(d=>({...d,products:products.items,purchases:purchases.items}));
+   }else{
+    const p=data.products.find(x=>x.id===product),purchase={id:uid(),number:"PUR-"+String(data.purchases.length+1).padStart(6,"0"),supplier_id:supplier,total,paid:payment,created_at:new Date().toISOString(),product_name:p.name,quantity,unit_cost:unitCost};
+    setData(d=>({...d,purchases:[...d.purchases,purchase],products:d.products.map(x=>x.id===product?{...x,stock:Number(x.stock)+quantity,purchase_price:unitCost}:x),movements:[...d.movements,{id:uid(),product_id:product,product_name:p.name,type:"purchase",quantity,reason:purchase.number,created_at:new Date().toISOString()}]}));
+   }
+   setQty("");setCost("");setPaid("");setNotice("Purchase received and stock updated.");
+  }catch(e){setNotice(e.message||"Unable to receive purchase.");}
+ };
  return <div className="page"><div className="page-head"><div><p className="eyebrow">PURCHASING</p><h2>Purchases</h2><p>Receive stock, update cost and keep supplier balances traceable.</p></div></div>{notice&&<div className="alert">{notice}</div>}<section className="card form-card"><h3>Receive purchase</h3><div className="form-grid"><Field label="Supplier"><select value={supplier} onChange={e=>setSupplier(e.target.value)}><option value="">Walk-in / none</option>{data.suppliers.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></Field><Field label="Product"><select value={product} onChange={e=>setProduct(e.target.value)}>{data.products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><Field label="Quantity" type="number" min="0" value={qty} onChange={e=>setQty(e.target.value)}/><Field label="Unit cost" type="number" min="0" value={cost} onChange={e=>setCost(e.target.value)}/><Field label="Amount paid" type="number" min="0" value={paid} onChange={e=>setPaid(e.target.value)}/></div><button className="primary" onClick={save}>Receive purchase</button></section><section className="card"><div className="section-title"><div><h3>Purchase history</h3><small>Import CSV columns: product/SKU, quantity, unit_cost, optional supplier and paid.</small></div><CsvTools rows={data.purchases.flatMap(p=>Array.isArray(p.items)&&p.items.length?p.items.map(i=>({purchase_number:p.purchase_number||p.number||"",supplier:p.supplier_name||p.supplier_id||"",product_id:i.product_id||"",product_name:i.product_name||"",sku:i.sku||"",quantity:i.quantity||"",unit_cost:i.unit_cost||0,paid:p.paid_total??p.paid??0,created_at:p.created_at||""})):[{purchase_number:p.purchase_number||p.number||"",supplier:p.supplier_name||p.supplier_id||"",product_id:p.product_id||"",product_name:p.product_name||"",sku:p.sku||"",quantity:p.quantity||"",unit_cost:p.unit_cost||0,paid:p.paid_total??p.paid??0,created_at:p.created_at||""}])} filename="purchases.csv" onImport={importPurchases}/></div>{data.purchases.length?<div className="table-wrap"><table><thead><tr><th>Number</th><th>Product</th><th>Qty</th><th>Cost</th><th>Total</th><th>Date</th></tr></thead><tbody>{data.purchases.slice().reverse().map(x=><tr key={x.id}><td>{x.number||x.purchase_number}</td><td>{x.product_name||"Multiple items"}</td><td>{x.quantity||"—"}</td><td>{x.unit_cost?money(x.unit_cost,settings.currency_code):"—"}</td><td>{money(x.total,settings.currency_code)}</td><td>{new Date(x.created_at).toLocaleDateString()}</td></tr>)}</tbody></table></div>:<Empty title="No purchases yet" text="Received purchases will appear here."/>}</section></div>
 }
 

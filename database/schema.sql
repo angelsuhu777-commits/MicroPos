@@ -92,6 +92,7 @@ create table if not exists customers(
  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
 create unique index if not exists customers_org_email_unique on customers(organization_id, lower(trim(email))) where email is not null and trim(email) <> '';
+create unique index if not exists ux_customers_org_id on customers(organization_id,id);
 
 create table if not exists suppliers(
  id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id) on delete cascade,
@@ -112,6 +113,7 @@ create table if not exists invoices(
  idempotency_key text, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
  unique(organization_id,store_id,invoice_number), unique(organization_id,idempotency_key)
 );
+create unique index if not exists ux_invoices_org_id_customer on invoices(organization_id,id,customer_id);
 create table if not exists invoice_items(
  id uuid primary key default gen_random_uuid(), invoice_id uuid not null references invoices(id) on delete restrict,
  product_id uuid references products(id), description text not null, quantity numeric(19,4) not null check(quantity>0),
@@ -125,6 +127,17 @@ create table if not exists payments(
  currency_code char(3) not null, status text not null default 'paid',
  reference text, metadata jsonb not null default '{}'::jsonb, created_by uuid references users(id), created_at timestamptz not null default now()
 );
+create table if not exists customer_payments(
+ id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id),
+ customer_id uuid not null, invoice_id uuid, amount numeric(19,4) not null check(amount>0),
+ payment_date date not null, method text not null, reference text, idempotency_key text not null,
+ created_by uuid references users(id), created_at timestamptz not null default now(),
+ foreign key(organization_id,customer_id) references customers(organization_id,id),
+ foreign key(organization_id,invoice_id,customer_id) references invoices(organization_id,id,customer_id)
+);
+create unique index if not exists ux_customer_payments_idempotency on customer_payments(organization_id,idempotency_key);
+create index if not exists idx_customer_payments_org_customer_date on customer_payments(organization_id,customer_id,payment_date);
+create index if not exists idx_customer_payments_org_invoice on customer_payments(organization_id,invoice_id);
 create table if not exists stock_balances(
  organization_id uuid not null references organizations(id) on delete cascade,
  store_id uuid not null references stores(id) on delete cascade,
