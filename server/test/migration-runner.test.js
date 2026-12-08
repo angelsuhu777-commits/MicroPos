@@ -1,35 +1,110 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 
 const runner = new URL("../src/migration-runner.js", import.meta.url);
+const discoveryModule = new URL("../src/migration-discovery.js", import.meta.url);
+const invalidDatabaseEnvironment = {
+  ...process.env,
+  DATABASE_URL: "postgres://invalid:invalid@127.0.0.1:1/test",
+};
 
-test("up command is blocked before database access", () => {
-  const result = spawnSync(
-    process.execPath,
-    [runner.pathname, "up"],
-    {
-      encoding: "utf8",
-      env: { ...process.env, DATABASE_URL: "postgres://invalid:invalid@127.0.0.1:1/test" }
-    }
+function runCommand(command, runnerPath = runner.pathname) {
+  return spawnSync(process.execPath, [runnerPath, command], {
+    encoding: "utf8",
+    env: invalidDatabaseEnvironment,
+  });
+}
+
+async function createMigrationFixture() {
+  const temporaryDirectory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "phase4a2-runner-")
+  );
+  const serverDirectory = path.join(temporaryDirectory, "server");
+  const sourceDirectory = path.join(serverDirectory, "src");
+  const migrationsDirectory = path.join(serverDirectory, "migrations");
+
+  await fs.mkdir(sourceDirectory, { recursive: true });
+  await fs.mkdir(migrationsDirectory);
+  await fs.writeFile(
+    path.join(serverDirectory, "package.json"),
+    JSON.stringify({ type: "module" })
+  );
+  const fixtureRunner = path.join(sourceDirectory, "migration-runner.js");
+  await fs.copyFile(fileURLToPath(runner), fixtureRunner);
+  await fs.copyFile(
+    fileURLToPath(discoveryModule),
+    path.join(sourceDirectory, "migration-discovery.js")
   );
 
+  return {
+    runnerPath: fixtureRunner,
+    migrationsDirectory,
+    cleanup: () => fs.rm(temporaryDirectory, { recursive: true, force: true }),
+  };
+}
+
+test("up remains blocked before PostgreSQL client construction or database access", () => {
+  const result = runCommand("up");
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Database execution is disabled/);
+  assert.match(result.stderr, /Database execution is disabled in Phase 4A\.2/);
+  assert.match(result.stderr, /no PostgreSQL client was created/);
 });
 
-test("status and plan run without database access", () => {
-  for (const command of ["status", "plan"]) {
-    const result = spawnSync(
-      process.execPath,
-      [runner.pathname, command],
-      {
-        encoding: "utf8",
-        env: { ...process.env, DATABASE_URL: "postgres://invalid:invalid@127.0.0.1:1/test" }
-      }
-    );
+test("status is explicitly repository-only and reports the uninspected baseline", () => {
+  const result = runCommand("status");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Migration directory: present/);
+  assert.match(result.stdout, /Discovered repository migration files: 0/);
+  assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
+  assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
+  assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
+  assert.doesNotMatch(result.stdout, /\b\d+ applied\b|\b\d+ pending\b/i);
+});
 
+test("plan lists repository candidates only and does not infer pending migrations", () => {
+  const result = runCommand("plan");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
+  assert.match(result.stdout, /No migration candidate files found in the repository directory/);
+  assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
+  assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
+});
+
+test("read-only runner has no PostgreSQL, executor, history, SQL, or query dependency", async () => {
+  const source = await fs.readFile(runner, "utf8");
+  assert.doesNotMatch(
+    source,
+    /(?:from\s+|import\s*\()\s*["'][^"']*(?:migration-executor|migration-history|pg)[^"']*["']/
+  );
+  assert.doesNotMatch(source, /\.query\s*\(|CREATE\s+TABLE|pg_try_advisory_lock/i);
+});
+
+
+test("plan displays candidate filenames and checksums in repository order", async () => {
+  const fixture = await createMigrationFixture();
+  const firstSql = "SELECT 1;\n";
+  const secondSql = "SELECT 2;\n";
+  const firstPath = path.join(fixture.migrationsDirectory, "0001_first_step.sql");
+  const secondPath = path.join(fixture.migrationsDirectory, "0002_second_step.sql");
+
+  try {
+    await fs.writeFile(secondPath, secondSql);
+    await fs.writeFile(firstPath, firstSql);
+
+    const result = runCommand("plan", fixture.runnerPath);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /No database connection made/);
+    const firstLine = `1: 0001_first_step.sql ${createHash("sha256").update(firstSql, "utf8").digest("hex")}`;
+    const secondLine = `2: 0002_second_step.sql ${createHash("sha256").update(secondSql, "utf8").digest("hex")}`;
+    assert.ok(result.stdout.indexOf(firstLine) < result.stdout.indexOf(secondLine));
+    assert.match(result.stdout, /NOT INSPECTED — baseline UNCLASSIFIED/);
+    assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
+  } finally {
+    await fixture.cleanup();
   }
 });
