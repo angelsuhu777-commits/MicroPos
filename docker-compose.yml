@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: puravigal-pos-local-db
+    environment:
+      POSTGRES_DB: puravigal_pos_local
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: local-dev-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - puravigal-pos-local-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d puravigal_pos_local"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  puravigal-pos-local-data:

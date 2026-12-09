@@ -1,0 +1,111 @@
+# Local development (GitHub Codespaces)
+
+This guide runs PostgreSQL 16, the existing API, and the React/Vite frontend with a synthetic local owner. It does not use Puravigal Accounts SSO.
+
+## Safety boundaries
+
+- The database is puravigal_pos_local on localhost / 127.0.0.1 only.
+- Both local CLI scripts refuse NODE_ENV=production; require LOCAL_DEV_AUTH=true, the exact local database name and host, and a generated local-only JWT_SECRET of at least 32 characters.
+- The seed refuses to run when any application table contains data. Only schema-owned baseline rows in role_permissions, plans, and global units are ignored by the emptiness check.
+- The synthetic users.accounts_user_id is not a real Puravigal Accounts identity. No external request is made to Puravigal Accounts, Render, or Supabase.
+- No production authentication code or runtime endpoint is modified. The API still checks JWT signature, issuer, session row, and active organization membership.
+- Never commit real credentials. Keep the generated local secret in ignored server/.env only.
+
+## 1. Install dependencies
+
+This repository intentionally has no lockfiles. Install without generating them:
+
+~~~bash
+npm install --no-package-lock
+cd server
+npm install --no-package-lock
+cd ..
+~~~
+
+Do not use npm ci; do not commit package-lock.json or server/package-lock.json.
+
+## 2. Start PostgreSQL 16
+
+From the repository root:
+
+~~~bash
+docker compose up -d postgres
+docker compose ps
+~~~
+
+Wait until the service is healthy. The database port is published only on 127.0.0.1:5432, and data is stored in the disposable puravigal-pos-local-data Compose volume.
+
+## 3. Configure the local API
+
+~~~bash
+cp server/.env.local.example server/.env
+node --input-type=module -e 'import fs from "node:fs"; import crypto from "node:crypto"; const file="server/.env"; const env=fs.readFileSync(file,"utf8"); fs.writeFileSync(file, env.replace(/^JWT_SECRET=.*$/m, "JWT_SECRET=" + crypto.randomBytes(32).toString("hex")));'
+~~~
+
+Keep NODE_ENV=development, LOCAL_DEV_AUTH=true, and the provided localhost-only DATABASE_URL. The command writes a new secret into the ignored file without printing it. Do not copy production .env values here.
+
+## 4. Apply schema and migrations
+
+~~~bash
+cd server
+npm run local:db:setup
+~~~
+
+This guarded local-only command applies database/schema.sql, followed by numbered files under server/migrations/ in sequence. It is separate from the Phase 4A.2 runner and does not enable migrate:up.
+
+## 5. Seed local data and owner
+
+~~~bash
+npm run local:seed
+~~~
+
+It creates Puravigal Local Test, the owner owner@puravigal.local, a main store, business settings, a no-tax local profile, three sample products, two customers, two suppliers, one sample purchase, one paid invoice, a payment, stock balances/movements, and local auth session tokens. There is no password login. The command prints a one-line browser snippet containing only the local access and refresh tokens (never the JWT secret).
+
+## 6. Start API and frontend
+
+Use two terminals.
+
+Terminal 1 (API):
+
+~~~bash
+cd server
+npm run dev
+~~~
+
+Terminal 2 (frontend, repository root):
+
+~~~bash
+npx vite --config vite.config.local.js
+~~~
+
+The local Vite config extends the existing vite.config.js, listens on 0.0.0.0, and proxies /api to http://127.0.0.1:4000. Open only the Vite frontend on port 5173 in Codespaces. Do not forward API port 4000 or database port 5432; remove an auto-forwarded API port entry if Codespaces detects it.
+
+No second forwarded port, VITE_API_URL, or CORS_ORIGIN is needed. With VITE_API_URL unset, src/api.js uses window.location.origin; browser calls are same-origin to Vite, which proxies them to the API.
+
+## 7. Bootstrap the local session in the browser
+
+1. In the Codespaces browser, open /favicon.svg on the frontend's port 5173 origin. This exact static file exists at public/favicon.svg and loads without starting the React application.
+2. Open that tab's DevTools Console and paste the one-line snippet printed by npm run local:seed.
+3. After the static asset reloads, navigate to / on the same frontend origin.
+
+The React app reads puravi_access from localStorage before redirecting to Puravigal Accounts. The local access token uses the expected issuer and claim shape, and references the seeded local session. After its 15-minute expiry, the existing refresh flow works because the test user has a synthetic accounts_user_id and the matching refresh-token hash is stored in sessions.
+
+Use this snippet only with the disposable local database and local frontend. Do not share or reuse these tokens elsewhere.
+
+## 8. Reset local data
+
+~~~bash
+docker compose down --volumes --remove-orphans
+docker compose up -d postgres
+cd server
+npm run local:db:setup
+npm run local:seed
+~~~
+
+docker compose down --volumes permanently deletes the local PostgreSQL volume and its test data only.
+
+## Known limitations and verification
+
+server/src/server.js currently calls app.listen(port) without a host setting. The harness leaves server code unchanged; keep API port 4000 unforwarded and let the local Vite proxy reach it over loopback.
+
+Docker Compose and SQL were not executed while preparing this change. PostgreSQL 16 startup, schema/migration execution, seed constraints, API /api/me, refresh after 15 minutes, and Codespaces proxy behavior still require an actual Codespace run.
