@@ -117,7 +117,7 @@ test("retail and restaurant visibility maps are identical in this foundation pha
   );
 });
 
-test("visible modules are the intersection of mode availability and user permissions", () => {
+test("visible modules preserve the original role permissions and apply the mode filter", () => {
   const modules = [
     { id: "dashboard" },
     { id: "billing" },
@@ -126,16 +126,29 @@ test("visible modules are the intersection of mode availability and user permiss
     { id: "customers" },
     { id: "settings" }
   ];
-  const visible = getVisibleModules({
+
+  const cashierWithoutSettings = getVisibleModules({
+    businessMode: "restaurant",
+    modules,
+    role: "cashier",
+    permissions: ["billing", "inventory"]
+  });
+  assert.deepEqual(
+    cashierWithoutSettings.map((module) => module.id),
+    ["billing", "inventory"]
+  );
+
+  // The original main-branch rule displayed Settings to non-owners when
+  // "settings" was explicitly included in their permissions.
+  const cashierWithSettings = getVisibleModules({
     businessMode: "restaurant",
     modules,
     role: "cashier",
     permissions: ["billing", "inventory", "settings"]
   });
-
   assert.deepEqual(
-    visible.map((module) => module.id),
-    ["billing", "inventory"]
+    cashierWithSettings.map((module) => module.id),
+    ["billing", "inventory", "settings"]
   );
 
   const ownerVisible = getVisibleModules({
