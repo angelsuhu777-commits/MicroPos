@@ -1,9 +1,14 @@
 # PostgreSQL migrations
 
-This directory is reserved for future, versioned PostgreSQL schema migrations.
-No SQL migrations are currently included. This README does not establish,
-inspect, or modify the state of any database, and it is not an initial-schema
-migration.
+This directory contains three additive, versioned PostgreSQL schema migrations:
+
+- `0001_create_supplier_payments.sql`
+- `0002_create_customer_payments.sql`
+- `0003_add_business_mode.sql`
+
+The migration set extends an existing database baseline; it is not an initial-schema
+migration. This README does not establish, inspect, or modify the state of any
+database.
 
 ## File naming
 
@@ -22,8 +27,8 @@ underscores, or hyphens. Files must use the `.sql` extension.
 
 - Start at version `0001` and keep versions contiguous, with no duplicates or
   gaps.
-- Add each schema change as a new migration file.
-- Never edit a migration after it has been applied to an environment.
+- Add each schema change as a new migration file; never edit a migration after
+  it has been applied to an environment.
 - Migration discovery calculates a SHA-256 checksum from each file's exact
   UTF-8 contents.
 - Keep this README as the only non-SQL file in this directory; unexpected

@@ -16,6 +16,7 @@ import { calculateLedger, decimalToUnits, normalizePositiveAmount, unitsToDecima
 import { recordSupplierPayment, samePaymentRequest } from "./supplier-payment.js";
 import { recordCustomerPayment, sameCustomerPaymentRequest } from "./customer-payment.js";
 import { hasCustomerFinancePermission } from "./ledger-permissions.js";
+import { normalizeBusinessMode, canChangeBusinessMode, validateBusinessModePayload, updateOrganizationBusinessMode } from "./business-mode.js";
 
 const { Pool } = pg;
 const __filename = fileURLToPath(import.meta.url);
@@ -377,13 +378,13 @@ app.post("/api/auth/sso/exchange",authLimiter,async function(req,res){
       }
       if(!user.is_active)throw Object.assign(new Error("POS account is disabled"),{code:"POS_ACCOUNT_DISABLED"});
       let membership=(await client.query(
-        "select ou.organization_id,ou.role,ou.permissions,o.name organization_name,o.country_code,o.currency_code,o.timezone,o.locale from organization_users ou join organizations o on o.id=ou.organization_id where ou.user_id=$1 order by case when ou.role='owner' then 0 else 1 end,ou.created_at limit 1",
+        "select ou.organization_id,ou.role,ou.permissions,o.name organization_name,o.country_code,o.currency_code,o.timezone,o.locale,o.business_mode from organization_users ou join organizations o on o.id=ou.organization_id where ou.user_id=$1 order by case when ou.role='owner' then 0 else 1 end,ou.created_at limit 1",
         [user.id]
       )).rows[0];
       if(!membership){
         const businessName=(displayName+"'s Business").slice(0,200);
         const org=(await client.query(
-          "insert into organizations(name,country_code,currency_code,timezone,locale) values($1,'IN','INR','Asia/Kolkata','en-IN') returning id,name,country_code,currency_code,timezone,locale",
+          "insert into organizations(name,country_code,currency_code,timezone,locale) values($1,'IN','INR','Asia/Kolkata','en-IN') returning id,name,country_code,currency_code,timezone,locale,business_mode",
           [businessName]
         )).rows[0];
         await client.query("insert into organization_users(organization_id,user_id,role,permissions) values($1,$2,'owner',$3)",[
@@ -395,14 +396,14 @@ app.post("/api/auth/sso/exchange",authLimiter,async function(req,res){
           "insert into tax_profiles(organization_id,name,country_code,rate,components,is_zero_rated,is_exempt) values($1,'Standard Tax','IN',0,$2,false,false)",
           [org.id,JSON.stringify([])]
         );
-        membership={organization_id:org.id,role:"owner",permissions:["billing","customers","inventory","products","purchases","suppliers","reports","returns","settings"],organization_name:org.name,country_code:org.country_code,currency_code:org.currency_code,timezone:org.timezone,locale:org.locale};
+        membership={organization_id:org.id,role:"owner",permissions:["billing","customers","inventory","products","purchases","suppliers","reports","returns","settings"],organization_name:org.name,country_code:org.country_code,currency_code:org.currency_code,timezone:org.timezone,locale:org.locale,business_mode:org.business_mode};
       }
       const role=membership.role||"owner";
       const session=await issueSession(client,user,membership.organization_id,role);
       return {
         user:{id:user.id,email:user.email,display_name:user.display_name},
         organization_id:membership.organization_id,
-        organization:{name:membership.organization_name,country_code:membership.country_code,currency_code:membership.currency_code,timezone:membership.timezone,locale:membership.locale},
+        organization:{name:membership.organization_name,country_code:membership.country_code,currency_code:membership.currency_code,timezone:membership.timezone,locale:membership.locale,business_mode:normalizeBusinessMode(membership.business_mode)},
         role:role,
         permissions:Array.isArray(membership.permissions)?membership.permissions:["billing","customers","inventory"],
         session:session
@@ -553,9 +554,9 @@ app.post("/api/auth/logout",auth,async function(req,res){
 app.get("/api/me",auth,async function(req,res){
   if(!requireDb(res)) return;
   await ensureTeamPermissionsColumn();
-  const q=await pool.query("select u.id,u.email,u.display_name,ou.organization_id,ou.role,ou.permissions,o.name organization_name,o.country_code,o.currency_code,o.timezone,o.locale from users u join organization_users ou on ou.user_id=u.id join organizations o on o.id=ou.organization_id where u.id=$1 and o.id=$2",[req.user.sub,req.user.orgId]);
+  const q=await pool.query("select u.id,u.email,u.display_name,ou.organization_id,ou.role,ou.permissions,o.name organization_name,o.country_code,o.currency_code,o.timezone,o.locale,o.business_mode from users u join organization_users ou on ou.user_id=u.id join organizations o on o.id=ou.organization_id where u.id=$1 and o.id=$2",[req.user.sub,req.user.orgId]);
   if(!q.rowCount) return fail(res,404,"NOT_FOUND","Account not found.");
-  return ok(res,q.rows[0]);
+  return ok(res,{...q.rows[0],business_mode:normalizeBusinessMode(q.rows[0].business_mode)});
 });
 app.get("/api/auth/status",auth,async function(req,res){
   if(!requireDb(res))return;
@@ -1058,10 +1059,30 @@ app.get("/api/settings",auth,roles("owner"),async function(req,res){
   if(!requireDb(res))return;
   try{await ensureGstColumn();}catch(e){return fail(res,500,"SETTINGS_MIGRATION_FAILED","Unable to prepare business settings.");}
   const [o,b]=await Promise.all([
-    pool.query("select id,name,legal_name,country_code,currency_code,timezone,locale,tax_registration_number,tax_registration_type,gst_enabled,address from organizations where id=$1",[req.user.orgId]),
+    pool.query("select id,name,legal_name,country_code,currency_code,timezone,locale,tax_registration_number,tax_registration_type,gst_enabled,address,business_mode from organizations where id=$1",[req.user.orgId]),
     pool.query("select * from business_settings where organization_id=$1",[req.user.orgId])
   ]);
-  return ok(res,{organization:o.rows[0],business:b.rows[0]});
+  return ok(res,{organization:{...o.rows[0],business_mode:normalizeBusinessMode(o.rows[0]?.business_mode)},business:b.rows[0]});
+});
+app.patch("/api/business-mode",auth,async function(req,res){
+  if(!requireDb(res))return;
+  if(!canChangeBusinessMode(req.user))return fail(res,403,"FORBIDDEN","Only the organization owner can change business mode.");
+  if(!validateBusinessModePayload(req.body))return fail(res,400,"VALIDATION_ERROR","Business mode must be either retail or restaurant.");
+  try{
+    const businessMode=await updateOrganizationBusinessMode({
+      pool,
+      orgId:req.user.orgId,
+      userId:req.user.sub,
+      businessMode:req.body.business_mode,
+      ipAddress:req.ip,
+      userAgent:req.get("user-agent")||null
+    });
+    return ok(res,{business_mode:businessMode});
+  }catch(e){
+    if(e.code==="ORGANIZATION_NOT_FOUND")return fail(res,404,"NOT_FOUND","Organization not found.");
+    console.error("Business mode update failed",e);
+    return fail(res,500,"BUSINESS_MODE_UPDATE_FAILED","Unable to update business mode.");
+  }
 });
 app.patch("/api/settings",auth,roles("owner"),async function(req,res){
   if(!requireDb(res))return;

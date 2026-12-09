@@ -8,7 +8,9 @@ create table if not exists organizations(
  gst_enabled boolean not null default false,
  timezone text not null default 'Asia/Kolkata', locale text not null default 'en-IN',
  tax_registration_number text, tax_registration_type text, address jsonb not null default '{}'::jsonb,
- created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+ business_mode text not null default 'retail',
+ created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+ constraint organizations_business_mode_check check (business_mode in ('retail','restaurant'))
 );
 create table if not exists stores(
  id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id) on delete cascade,

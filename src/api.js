@@ -71,6 +71,7 @@ export const api={
   settings:()=>request("/api/settings"),
   businessProfile:()=>request("/api/business-profile"),
   updateSettings:(body)=>request("/api/settings",{method:"PATCH",body:JSON.stringify(body)}),
+  updateBusinessMode:(businessMode)=>request("/api/business-mode",{method:"PATCH",body:JSON.stringify({business_mode:businessMode})}),
   audit:()=>request("/api/audit"),
   notifications:()=>request("/api/notifications"),
   users:()=>request("/api/users"),

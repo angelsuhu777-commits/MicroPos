@@ -1,6 +1,6 @@
 # Puravigal POS — Implementation Tracker
 
-Last updated: 2026-12-08. Current scope: customer and supplier ledgers on `feature/customer-supplier-ledgers`.
+Last updated: 2026-12-09. Current branch scope: organization-level Business Mode on `feature/business-mode`.
 
 ## Customer and supplier ledgers — branch delivery
 - [x] Exact four-decimal ledger calculations and chronological running balances.
@@ -31,3 +31,19 @@ Live integrations require real accounts, credentials, contracts or infrastructur
 
 ## Definition of complete
 A module is complete only when UI, API, persistence, authorization, validation, empty/loading/error/success states, edge cases, audit/data integrity, automated tests and responsive QA are verified. Unit tests do not replace PostgreSQL integration or production-readiness checks.
+
+
+## Business Mode — `feature/business-mode`
+
+- [x] Organization-level `organizations.business_mode`; no store-level override.
+- [x] Allowed values are `retail` and `restaurant`; existing and new organizations default to `retail`.
+- [x] Additive, re-runnable `0003_add_business_mode.sql` with a guarded named CHECK constraint.
+- [x] Owner-only `PATCH /api/business-mode`, session-scoped organization ID, row lock, transaction and audit log.
+- [x] Business mode returned from `/api/me`, SSO exchange and `/api/settings`; it is not embedded in JWT claims.
+- [x] Frontend module visibility intersects the mode map with the existing role/permission access.
+- [x] Owner Settings card and explicit confirmation before a mode change; organization context refreshes after success.
+- [x] Unit tests added for defaults, owner authorization, invalid and cross-organization payloads, module visibility and migration version 3.
+- [ ] Tests not run in this implementation session.
+- [ ] Migration execution and database validation remain separate, explicitly approved work.
+
+Restaurant-specific screens, table management, KOT, restaurant billing and order workflows are not included. Retail and Restaurant currently expose the same existing module set.
