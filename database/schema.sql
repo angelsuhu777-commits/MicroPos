@@ -272,8 +272,8 @@ insert into plans(code,name,price,currency_code,billing_period) values
 on conflict(code) do nothing;
 
 -- Idempotency and operational hardening added after initial foundation.
-alter table if not exists suppliers_purchases add column if not exists idempotency_key text;
-alter table if not exists returns add column if not exists idempotency_key text;
+alter table suppliers_purchases add column if not exists idempotency_key text;
+alter table returns add column if not exists idempotency_key text;
 create unique index if not exists ux_purchase_idempotency on suppliers_purchases(organization_id,idempotency_key) where idempotency_key is not null;
 create unique index if not exists ux_return_idempotency on returns(organization_id,idempotency_key) where idempotency_key is not null;
 create unique index if not exists ux_stock_movement_idempotency on stock_movements(organization_id,idempotency_key) where idempotency_key is not null;
