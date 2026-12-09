@@ -565,3 +565,19 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .upgrade-button{display:none!important;}
 
 .customer-payment-modal .form-card{margin-bottom:0}
+
+
+/* Organization business-mode settings and confirmation dialog. */
+.business-mode-card{display:flex;flex-direction:column;gap:13px}
+.business-mode-current{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:#f8faff}
+.business-mode-current small{color:var(--muted);font-size:12px}
+.business-mode-current strong{color:var(--ink);font-size:14px}
+.business-mode-description{margin:0;color:var(--muted);font-size:12px;line-height:1.6}
+.business-mode-dialog{display:grid;gap:12px}
+.business-mode-dialog>p{margin:0;color:var(--muted);font-size:13px;line-height:1.6}
+.business-mode-option{display:flex;align-items:flex-start;gap:11px;padding:13px;border:1px solid var(--line);border-radius:12px;background:#fff;cursor:pointer}
+.business-mode-option.selected{border-color:#315be8;background:#f5f7ff}
+.business-mode-option input{margin:3px 0 0;accent-color:#315be8}
+.business-mode-option span{display:grid;gap:4px}
+.business-mode-option strong{color:var(--ink);font-size:13px}
+.business-mode-option small{color:var(--muted);font-size:11px;line-height:1.5}

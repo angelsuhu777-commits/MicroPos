@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { discoverMigrations } from "../src/migration-discovery.js";
 import { spawnSync } from "node:child_process";
 
 const runner = new URL("../src/migration-runner.js", import.meta.url);
@@ -68,11 +69,17 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const customerChecksum = createHash("sha256").update(customerMigration, "utf8").digest("hex");
+  const businessModeMigration = await fs.readFile(
+    new URL("../migrations/0003_add_business_mode.sql", import.meta.url),
+    "utf8"
+  );
+  const businessModeChecksum = createHash("sha256").update(businessModeMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
-  assert.match(result.stdout, /Discovered repository migration files: 2/);
+  assert.match(result.stdout, /Discovered repository migration files: 3/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
+  assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -83,9 +90,10 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 2/);
+  assert.match(result.stdout, /Discovered repository migration files: 3/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });
@@ -121,4 +129,20 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   } finally {
     await fixture.cleanup();
   }
+});
+
+test("business mode migration is discovered as version 3", async () => {
+  const migrationsDirectory = fileURLToPath(
+    new URL("../migrations/", import.meta.url)
+  );
+  const migrations = await discoverMigrations(migrationsDirectory);
+  const businessModeMigration = migrations.find(
+    (migration) => migration.filename === "0003_add_business_mode.sql"
+  );
+
+  assert.equal(businessModeMigration?.version, 3);
+  assert.deepEqual(
+    migrations.map((migration) => migration.version),
+    [1, 2, 3]
+  );
 });
