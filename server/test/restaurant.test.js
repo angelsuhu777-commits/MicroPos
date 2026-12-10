@@ -240,22 +240,22 @@ function billingFixture(options = {}) {
 
   const client = {
     async query(sql, params = []) {
-      if (/select business_mode from organizations where id=\\$1 for update/i.test(sql)) {
+      if (/select business_mode from organizations where id=\$1 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
       }
-      if (/select \\* from restaurant_orders where organization_id=\\$1 and id=\\$2 for update/i.test(sql)) {
+      if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ ...state.order }] };
       }
-      if (/select \\* from restaurant_order_items where organization_id=\\$1 and order_id=\\$2 order by created_at,id for update/i.test(sql)) {
+      if (/select \* from restaurant_order_items where organization_id=\$1 and order_id=\$2 order by created_at,id for update/i.test(sql)) {
         return { rowCount: state.items.length, rows: state.items.map(item => ({ ...item })) };
       }
-      if (/select id from invoices where organization_id=\\$1 and idempotency_key=\\$2 for update/i.test(sql)) {
+      if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
         return { rowCount: 0, rows: [] };
       }
-      if (/select currency_code from organizations where id=\\$1/i.test(sql)) {
+      if (/select currency_code from organizations where id=\$1/i.test(sql)) {
         return { rowCount: 1, rows: [{ currency_code: "INR" }] };
       }
-      if (/select \\* from invoices where organization_id=\\$1 and id=\\$2/i.test(sql)) {
+      if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(sql)) {
         return state.invoice ? { rowCount: 1, rows: [{ ...state.invoice }] } : { rowCount: 0, rows: [] };
       }
       if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(sql)) {
@@ -265,17 +265,17 @@ function billingFixture(options = {}) {
           taxable_amount: "75.0000", tax_rate: "0.0000", tax_amount: "0.0000", line_total: "75.0000"
         }] };
       }
-      if (/select \\* from payments where organization_id=\\$1 and idempotency_key=\\$2 for update/i.test(sql)) {
+      if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
         const previous = state.payments.find(payment => payment.idempotency_key === params[1]);
         return previous ? { rowCount: 1, rows: [{ ...previous }] } : { rowCount: 0, rows: [] };
       }
-      if (/select greatest\\(0::numeric, i\\.grand_total/i.test(sql)) {
+      if (/select greatest\(0::numeric, i\.grand_total/i.test(sql)) {
         return { rowCount: 1, rows: [{ outstanding: state.outstanding }] };
       }
-      if (/select i\\.grand_total - greatest\\(i\\.paid_total/i.test(sql)) {
+      if (/select i\.grand_total - greatest\(i\.paid_total/i.test(sql)) {
         return { rowCount: 1, rows: [{ outstanding: state.outstanding, effective_paid: state.effectivePaid }] };
       }
-      if (/insert into payments\\(organization_id,invoice_id,method,amount,currency_code,status,reference,created_by,idempotency_key\\)/i.test(sql)) {
+      if (/insert into payments\(organization_id,invoice_id,method,amount,currency_code,status,reference,created_by,idempotency_key\)/i.test(sql)) {
         const payment = {
           id: "payment-" + (state.paymentInserts.length + 1),
           organization_id: params[0], invoice_id: params[1], method: params[2],
@@ -289,12 +289,12 @@ function billingFixture(options = {}) {
         state.effectivePaid = (Number(state.effectivePaid) + Number(params[3])).toFixed(4);
         return { rowCount: 1, rows: [payment] };
       }
-      if (/update invoices set paid_total=\\$3::numeric,status=\\$4/i.test(sql)) {
+      if (/update invoices set paid_total=\$3::numeric,status=\$4/i.test(sql)) {
         state.invoice = { ...state.invoice, paid_total: params[2], status: params[3] };
         state.invoiceUpdates.push({ sql, params });
         return { rowCount: 1, rows: [{ ...state.invoice }] };
       }
-      if (/update restaurant_orders set invoice_id=\\$3/i.test(sql)) {
+      if (/update restaurant_orders set invoice_id=\$3/i.test(sql)) {
         state.order = { ...state.order, invoice_id: params[2], status: "billed", billed_at: new Date(), version: Number(params[3]) + 1 };
         state.orderUpdates.push({ sql, params });
         return { rowCount: 1, rows: [{ ...state.order }] };
@@ -304,7 +304,7 @@ function billingFixture(options = {}) {
         state.orderUpdates.push({ sql, params });
         return { rowCount: 1, rows: [{ ...state.order }] };
       }
-      if (/update restaurant_orders set version=version\\+1,updated_at=now\\(\\) where organization_id=\\$1 and id=\\$2 and version=\\$3/i.test(sql)) {
+      if (/update restaurant_orders set version=version\+1,updated_at=now\(\) where organization_id=\$1 and id=\$2 and version=\$3/i.test(sql)) {
         state.order = { ...state.order, status: "billed", version: Number(params[2]) + 1 };
         state.orderUpdates.push({ sql, params });
         return { rowCount: 1, rows: [{ ...state.order }] };
@@ -518,6 +518,6 @@ test("restaurant migration 0005 adds an org-scoped partial payment idempotency i
   const sql = await fs.readFile(new URL("../migrations/0005_restaurant_payment_idempotency.sql", import.meta.url), "utf8");
   assert.match(sql, /alter table payments add column if not exists idempotency_key text/i);
   assert.match(sql, /create unique index if not exists ux_payments_org_idempotency/i);
-  assert.match(sql, /on payments\\(organization_id,idempotency_key\\)/i);
+  assert.match(sql, /on payments\(organization_id,idempotency_key\)/i);
   assert.match(sql, /where idempotency_key is not null/i);
 });

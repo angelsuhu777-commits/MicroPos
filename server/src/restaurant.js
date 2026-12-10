@@ -46,7 +46,7 @@ const billOrderSchema = z.object({
 const orderPaymentSchema = z.object({
   version: z.coerce.number().int().positive(),
   amount: z.union([
-    z.string().regex(/^\\d{1,15}(?:\\.\\d{1,4})?$/).refine((value) => /[1-9]/.test(value)),
+    z.string().regex(/^\d{1,15}(?:\.\d{1,4})?$/).refine((value) => /[1-9]/.test(value)),
     z.number().finite().positive().refine((value) => Number.isSafeInteger(value * 10000))
   ]),
   method: z.enum(["cash","upi","card","bank","other"]),

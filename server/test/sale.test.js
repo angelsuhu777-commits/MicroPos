@@ -194,7 +194,7 @@ test("POST /api/sales remains routed through the extracted Retail sale transacti
   const routeEnd = serverSource.indexOf('\napp.get("/api/invoices"', routeStart);
   assert.ok(routeStart >= 0 && routeEnd > routeStart);
   const route = serverSource.slice(routeStart, routeEnd);
-  assert.match(serverSource, /import \\{ executeSaleTransaction \\} from "\\.\\/sale\\.js";/);
-  assert.match(route, /return executeSaleTransaction\\(client,req,d,\\{storeFor,nextNumber,audit,sbSafe\\}\\);/);
-  assert.doesNotMatch(route, /insert into invoices\\(|let subtotal=0,discount=0,taxTotal=0/);
+  assert.match(serverSource, /import \{ executeSaleTransaction \} from "\.\/sale\.js";/);
+  assert.match(route, /return executeSaleTransaction\(client,req,d,\{storeFor,nextNumber,audit,sbSafe\}\);/);
+  assert.doesNotMatch(route, /insert into invoices\(|let subtotal=0,discount=0,taxTotal=0/);
 });
