@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify application
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install root dependencies
+        run: npm install --no-package-lock
+
+      - name: Install server dependencies
+        run: cd server && npm install --no-package-lock
+
+      - name: Check server JavaScript syntax
+        run: |
+          for file in server/src/*.js; do
+            node --check "$file"
+          done
+
+      - name: Run server tests
+        run: cd server && npm test
+
+      - name: Build frontend
+        run: npm run build
