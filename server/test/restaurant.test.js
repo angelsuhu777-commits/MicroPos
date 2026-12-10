@@ -5,7 +5,7 @@ import {
   assertItemRemovable, buildKotSnapshot, createRestaurantAccessMiddleware,
   createRestaurantService, nextKotNumber, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
-import { BUSINESS_MODE_MODULES, getVisibleModules } from "../src/business-mode.js";
+import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
 
 const orgId = "10000000-0000-4000-8000-000000000001";
 const userId = "10000000-0000-4000-8000-000000000002";
@@ -612,10 +612,14 @@ test("Kitchen module is restaurant-only and Retail module list remains unchanged
   const kitchenStaff = getVisibleModules({
     businessMode: "restaurant", modules, role: "cashier", permissions: ["kitchen"]
   });
+  const tablesStaff = getVisibleModules({
+    businessMode: "restaurant", modules, role: "cashier", permissions: ["tables"]
+  });
   const retailKitchenStaff = getVisibleModules({
     businessMode: "retail", modules, role: "cashier", permissions: ["kitchen"]
   });
   assert.deepEqual(kitchenStaff.map((module) => module.id), ["kitchen"]);
+  assert.deepEqual(tablesStaff.map((module) => module.id), ["tables", "kitchen"]);
   assert.deepEqual(retailKitchenStaff, []);
 });
 
