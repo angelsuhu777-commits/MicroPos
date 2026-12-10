@@ -217,3 +217,307 @@ test("cancelSentItem creates a numbered cancellation KOT containing the reason",
   assert.equal(snapshot.cancellation_reason, "Customer changed order");
   assert.match(snapshot.items[0].note, /CANCEL: Customer changed order/);
 });
+
+
+const invoiceId = "10000000-0000-4000-8000-000000000007";
+
+function billingFixture(options = {}) {
+  const state = {
+    order: {
+      id: orderId, organization_id: orgId, store_id: "store-id",
+      table_id: tableId, customer_id: null, status: "open",
+      invoice_id: null, version: 3, ...(options.order || {})
+    },
+    items: options.items || [],
+    invoice: options.invoice || null,
+    outstanding: options.outstanding ?? "100.0000",
+    effectivePaid: options.effectivePaid ?? "0.0000",
+    payments: [],
+    paymentInserts: [],
+    orderUpdates: [],
+    invoiceUpdates: []
+  };
+
+  const client = {
+    async query(sql, params = []) {
+      if (/select business_mode from organizations where id=\\$1 for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select \\* from restaurant_orders where organization_id=\\$1 and id=\\$2 for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ ...state.order }] };
+      }
+      if (/select \\* from restaurant_order_items where organization_id=\\$1 and order_id=\\$2 order by created_at,id for update/i.test(sql)) {
+        return { rowCount: state.items.length, rows: state.items.map(item => ({ ...item })) };
+      }
+      if (/select id from invoices where organization_id=\\$1 and idempotency_key=\\$2 for update/i.test(sql)) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (/select currency_code from organizations where id=\\$1/i.test(sql)) {
+        return { rowCount: 1, rows: [{ currency_code: "INR" }] };
+      }
+      if (/select \\* from invoices where organization_id=\\$1 and id=\\$2/i.test(sql)) {
+        return state.invoice ? { rowCount: 1, rows: [{ ...state.invoice }] } : { rowCount: 0, rows: [] };
+      }
+      if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          id: "invoice-item-1", product_id: productId, description: "Tea",
+          quantity: "3.0000", unit_price: "25.0000", discount_amount: "0.0000",
+          taxable_amount: "75.0000", tax_rate: "0.0000", tax_amount: "0.0000", line_total: "75.0000"
+        }] };
+      }
+      if (/select \\* from payments where organization_id=\\$1 and idempotency_key=\\$2 for update/i.test(sql)) {
+        const previous = state.payments.find(payment => payment.idempotency_key === params[1]);
+        return previous ? { rowCount: 1, rows: [{ ...previous }] } : { rowCount: 0, rows: [] };
+      }
+      if (/select greatest\\(0::numeric, i\\.grand_total/i.test(sql)) {
+        return { rowCount: 1, rows: [{ outstanding: state.outstanding }] };
+      }
+      if (/select i\\.grand_total - greatest\\(i\\.paid_total/i.test(sql)) {
+        return { rowCount: 1, rows: [{ outstanding: state.outstanding, effective_paid: state.effectivePaid }] };
+      }
+      if (/insert into payments\\(organization_id,invoice_id,method,amount,currency_code,status,reference,created_by,idempotency_key\\)/i.test(sql)) {
+        const payment = {
+          id: "payment-" + (state.paymentInserts.length + 1),
+          organization_id: params[0], invoice_id: params[1], method: params[2],
+          amount: params[3], currency_code: params[4], status: "paid",
+          reference: params[5], created_by: params[6], idempotency_key: params[7]
+        };
+        state.paymentInserts.push(payment);
+        state.payments.push(payment);
+        const units = (Number(state.outstanding) - Number(params[3])).toFixed(4);
+        state.outstanding = units;
+        state.effectivePaid = (Number(state.effectivePaid) + Number(params[3])).toFixed(4);
+        return { rowCount: 1, rows: [payment] };
+      }
+      if (/update invoices set paid_total=\\$3::numeric,status=\\$4/i.test(sql)) {
+        state.invoice = { ...state.invoice, paid_total: params[2], status: params[3] };
+        state.invoiceUpdates.push({ sql, params });
+        return { rowCount: 1, rows: [{ ...state.invoice }] };
+      }
+      if (/update restaurant_orders set invoice_id=\\$3/i.test(sql)) {
+        state.order = { ...state.order, invoice_id: params[2], status: "billed", billed_at: new Date(), version: Number(params[3]) + 1 };
+        state.orderUpdates.push({ sql, params });
+        return { rowCount: 1, rows: [{ ...state.order }] };
+      }
+      if (/update restaurant_orders set status='closed'/i.test(sql)) {
+        state.order = { ...state.order, status: "closed", closed_at: new Date(), version: Number(params[2]) + 1 };
+        state.orderUpdates.push({ sql, params });
+        return { rowCount: 1, rows: [{ ...state.order }] };
+      }
+      if (/update restaurant_orders set version=version\\+1,updated_at=now\\(\\) where organization_id=\\$1 and id=\\$2 and version=\\$3/i.test(sql)) {
+        state.order = { ...state.order, status: "billed", version: Number(params[2]) + 1 };
+        state.orderUpdates.push({ sql, params });
+        return { rowCount: 1, rows: [{ ...state.order }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {}
+  };
+  return { state, client, pool: { connect: async () => client } };
+}
+
+test("billOrder rejects unsent quantities and tells the caller to send KOT first", async () => {
+  const { state, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 3, sent_quantity: 2, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+    }]
+  });
+  let saleCalls = 0;
+  const service = createRestaurantService({ pool, executeSale: async () => { saleCalls++; }, saleHelpers: {} });
+  await assert.rejects(
+    service.billOrder({
+      orgId, orderId, body: { version: 3, idempotency_key: "restaurant-bill-unsent-1" }, req: req()
+    }),
+    error => error.code === "UNSENT_ITEMS_REMAIN" && /Send KOT first/.test(error.message)
+  );
+  assert.equal(saleCalls, 0);
+  assert.equal(state.order.status, "open");
+  assert.equal(state.orderUpdates.length, 0);
+});
+
+test("billOrder reuses the shared sale transaction with snapshot prices and cancelled quantities removed", async () => {
+  const { state, client, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 4, sent_quantity: 4, cancelled_quantity: 1, unit_price_snapshot: "25.0000"
+    }]
+  });
+  const calls = [];
+  const invoice = {
+    id: invoiceId, invoice_number: "INV-000010", status: "issued",
+    currency_code: "INR", subtotal: "75.0000", discount_total: "0.0000",
+    tax_total: "0.0000", grand_total: "75.0000", paid_total: "0.0000",
+    tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
+  };
+  const service = createRestaurantService({
+    pool,
+    executeSale: async (tx, request, payload, helpers) => {
+      calls.push({ tx, request, payload, helpers });
+      state.invoice = invoice;
+      return { invoice, idempotent: false };
+    },
+    saleHelpers: { expected: "helper-bag" }
+  });
+  const result = await service.billOrder({
+    orgId, orderId, body: { version: 3, idempotency_key: "restaurant-bill-snapshot-2" }, req: req()
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].tx, client);
+  assert.equal(calls[0].payload.store_id, "store-id");
+  assert.equal(calls[0].payload.customer_id, null);
+  assert.equal(calls[0].payload.payment_amount, 0);
+  assert.deepEqual(calls[0].payload.items, [{
+    product_id: productId, quantity: 3, unit_price: 25, discount_amount: 0
+  }]);
+  assert.equal(result.invoice.id, invoiceId);
+  assert.equal(result.order.status, "billed");
+  assert.equal(state.order.invoice_id, invoiceId);
+  assert.ok(state.order.billed_at);
+});
+
+test("billOrder propagates stock shortage from the shared sale transaction without billing the order", async () => {
+  const { state, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 2, sent_quantity: 2, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+    }]
+  });
+  const service = createRestaurantService({
+    pool,
+    executeSale: async () => {
+      throw Object.assign(new Error("Insufficient stock"), {
+        code: "INSUFFICIENT_STOCK", product: "Tea", available: 1, requested: 2
+      });
+    },
+    saleHelpers: {}
+  });
+  await assert.rejects(
+    service.billOrder({
+      orgId, orderId, body: { version: 3, idempotency_key: "restaurant-bill-stock-3" }, req: req()
+    }),
+    error => error.code === "INSUFFICIENT_STOCK"
+  );
+  assert.equal(state.order.status, "open");
+  assert.equal(state.orderUpdates.length, 0);
+});
+
+test("billOrder rejects already-billed orders and stale optimistic versions", async () => {
+  const billed = billingFixture({
+    order: { status: "billed", invoice_id: invoiceId, version: 4 }
+  });
+  const invoice = { id: invoiceId, idempotency_key: "other-bill-key", invoice_number: "INV-1" };
+  billed.state.invoice = invoice;
+  await assert.rejects(
+    createRestaurantService({ pool: billed.pool, executeSale: async () => ({}), saleHelpers: {} })
+      .billOrder({ orgId, orderId, body: { version: 4, idempotency_key: "new-bill-key" }, req: req() }),
+    error => error.code === "ORDER_ALREADY_BILLED"
+  );
+  const stale = billingFixture({ order: { version: 4 } });
+  await assert.rejects(
+    createRestaurantService({ pool: stale.pool, executeSale: async () => ({}), saleHelpers: {} })
+      .billOrder({ orgId, orderId, body: { version: 3, idempotency_key: "stale-bill-key" }, req: req() }),
+    error => error.code === "VERSION_CONFLICT"
+  );
+});
+
+test("billOrder idempotent retry returns the linked invoice without a second sale", async () => {
+  const invoice = { id: invoiceId, idempotency_key: "bill-replay-key", invoice_number: "INV-000010" };
+  const { pool } = billingFixture({ order: { status: "billed", invoice_id: invoiceId, version: 4 }, invoice });
+  let saleCalls = 0;
+  const service = createRestaurantService({
+    pool,
+    executeSale: async () => { saleCalls++; throw new Error("must not execute another sale"); },
+    saleHelpers: {}
+  });
+  const result = await service.billOrder({
+    orgId, orderId, body: { version: 3, idempotency_key: "bill-replay-key" }, req: req()
+  });
+  assert.equal(result.idempotent, true);
+  assert.equal(result.invoice.id, invoiceId);
+  assert.equal(saleCalls, 0);
+});
+
+test("partial then full payment keeps the table billed until the final payment", async () => {
+  const invoice = {
+    id: invoiceId, organization_id: orgId, status: "issued", currency_code: "INR",
+    grand_total: "100.0000", paid_total: "0.0000"
+  };
+  const { state, pool } = billingFixture({
+    order: { status: "billed", invoice_id: invoiceId, version: 1 },
+    invoice, outstanding: "100.0000", effectivePaid: "0.0000"
+  });
+  const service = createRestaurantService({ pool });
+  const partial = await service.recordOrderPayment({
+    orgId, orderId,
+    body: { version: 1, amount: "40.0000", method: "cash", idempotency_key: "payment-partial-40" },
+    req: req()
+  });
+  assert.equal(partial.balance, "60.0000");
+  assert.equal(partial.order.status, "billed");
+  assert.equal(partial.invoice.status, "partially_paid");
+  assert.equal(state.order.closed_at, undefined);
+  assert.equal(state.order.version, 2);
+  const final = await service.recordOrderPayment({
+    orgId, orderId,
+    body: { version: 2, amount: "60.0000", method: "upi", idempotency_key: "payment-final-60" },
+    req: req()
+  });
+  assert.equal(final.balance, "0.0000");
+  assert.equal(final.invoice.status, "paid");
+  assert.equal(final.order.status, "closed");
+  assert.ok(final.order.closed_at);
+  assert.ok(state.orderUpdates.some(entry => /status='closed'/.test(entry.sql)));
+});
+
+test("duplicate payment retry with the same idempotency key does not insert twice", async () => {
+  const invoice = {
+    id: invoiceId, organization_id: orgId, status: "partially_paid", currency_code: "INR",
+    grand_total: "100.0000", paid_total: "25.0000"
+  };
+  const { state, pool } = billingFixture({
+    order: { status: "billed", invoice_id: invoiceId, version: 2 },
+    invoice, outstanding: "75.0000", effectivePaid: "25.0000"
+  });
+  const service = createRestaurantService({ pool });
+  const body = {
+    version: 2, amount: "25.0000", method: "upi", reference: "TX-25",
+    idempotency_key: "payment-replay-key"
+  };
+  const first = await service.recordOrderPayment({ orgId, orderId, body, req: req() });
+  const replay = await service.recordOrderPayment({ orgId, orderId, body, req: req() });
+  assert.equal(first.idempotent, false);
+  assert.equal(replay.idempotent, true);
+  assert.equal(state.paymentInserts.length, 1);
+  assert.equal(replay.payment.id, first.payment.id);
+});
+
+test("payment rejects overpayment before inserting a payment", async () => {
+  const invoice = {
+    id: invoiceId, organization_id: orgId, status: "partially_paid", currency_code: "INR",
+    grand_total: "100.0000", paid_total: "60.0000"
+  };
+  const { state, pool } = billingFixture({
+    order: { status: "billed", invoice_id: invoiceId, version: 3 },
+    invoice, outstanding: "40.0000", effectivePaid: "60.0000"
+  });
+  const service = createRestaurantService({ pool });
+  await assert.rejects(
+    service.recordOrderPayment({
+      orgId, orderId,
+      body: { version: 3, amount: "40.0001", method: "card", idempotency_key: "payment-overpay" },
+      req: req()
+    }),
+    error => error.code === "OVERPAYMENT" && /outstanding balance/.test(error.message)
+  );
+  assert.equal(state.paymentInserts.length, 0);
+  assert.equal(state.order.status, "billed");
+});
+
+test("restaurant migration 0005 adds an org-scoped partial payment idempotency index", async () => {
+  const sql = await fs.readFile(new URL("../migrations/0005_restaurant_payment_idempotency.sql", import.meta.url), "utf8");
+  assert.match(sql, /alter table payments add column if not exists idempotency_key text/i);
+  assert.match(sql, /create unique index if not exists ux_payments_org_idempotency/i);
+  assert.match(sql, /on payments\\(organization_id,idempotency_key\\)/i);
+  assert.match(sql, /where idempotency_key is not null/i);
+});

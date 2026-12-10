@@ -634,7 +634,8 @@ export function createRestaurantService({ pool, executeSale, saleHelpers }) {
     },
 
     async recordOrderPayment({ orgId, orderId, body, req }) {
-      return inTransaction(pool, orgId, async (client) => {
+      try {
+        return await inTransaction(pool, orgId, async (client) => {
         const locked = await client.query(
           "select * from restaurant_orders where organization_id=$1 and id=$2 for update",
           [orgId, orderId]
@@ -755,7 +756,14 @@ export function createRestaurantService({ pool, executeSale, saleHelpers }) {
           balance: unitsToDecimal(newOutstanding < 0n ? 0n : newOutstanding),
           idempotent: false
         };
-      });
+        });
+      } catch (error) {
+        if (error.code === "23505") {
+          throw operationError("IDEMPOTENCY_CONFLICT",
+            "This payment idempotency key has already been used for another payment.");
+        }
+        throw error;
+      }
     },
 
     async printableKot({ orgId, kotId }) {

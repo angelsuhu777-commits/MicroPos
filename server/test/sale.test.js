@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { executeSaleTransaction } from "../src/sale.js";
 
 const ORG_ID = "10000000-0000-4000-8000-000000000001";
@@ -184,4 +185,16 @@ test("Retail partial payment preserves the current invoice balance and payment r
   assert.equal(f.state.paymentParams[0][2], "upi");
   assert.equal(f.state.paymentParams[0][3], 50);
   assert.equal(f.state.paymentParams[0][5], "UPI-REF-1");
+});
+
+
+test("POST /api/sales remains routed through the extracted Retail sale transaction", async () => {
+  const serverSource = await fs.readFile(new URL("../src/server.js", import.meta.url), "utf8");
+  const routeStart = serverSource.indexOf('app.post("/api/sales"');
+  const routeEnd = serverSource.indexOf('\napp.get("/api/invoices"', routeStart);
+  assert.ok(routeStart >= 0 && routeEnd > routeStart);
+  const route = serverSource.slice(routeStart, routeEnd);
+  assert.match(serverSource, /import \\{ executeSaleTransaction \\} from "\\.\\/sale\\.js";/);
+  assert.match(route, /return executeSaleTransaction\\(client,req,d,\\{storeFor,nextNumber,audit,sbSafe\\}\\);/);
+  assert.doesNotMatch(route, /insert into invoices\\(|let subtotal=0,discount=0,taxTotal=0/);
 });
