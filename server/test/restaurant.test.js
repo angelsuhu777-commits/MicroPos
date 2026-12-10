@@ -295,7 +295,14 @@ function billingFixture(options = {}) {
         return { rowCount: 1, rows: [{ ...state.invoice }] };
       }
       if (/update restaurant_orders set invoice_id=\$3/i.test(sql)) {
-        state.order = { ...state.order, invoice_id: params[2], status: "billed", billed_at: new Date(), version: Number(params[3]) + 1 };
+        state.order = {
+          ...state.order,
+          invoice_id: params[2],
+          status: /status='closed'/i.test(sql) ? "closed" : "billed",
+          billed_at: new Date(),
+          closed_at: /status='closed'/i.test(sql) ? new Date() : undefined,
+          version: Number(params[3]) + 1
+        };
         state.orderUpdates.push({ sql, params });
         return { rowCount: 1, rows: [{ ...state.order }] };
       }

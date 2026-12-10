@@ -779,7 +779,9 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
 
     async orderInvoice({ orgId, orderId }) {
       const result = await pool.query(
-        "select i.* from restaurant_orders o join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id " +
+        "select i.*,coalesce(c.name,'Walk-in customer') customer_name " +
+        "from restaurant_orders o join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id " +
+        "left join customers c on c.organization_id=o.organization_id and c.id=o.customer_id " +
         "where o.organization_id=$1 and o.id=$2",
         [orgId, orderId]
       );
