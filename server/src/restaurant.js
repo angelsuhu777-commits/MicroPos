@@ -219,7 +219,7 @@ export function createRestaurantAccessMiddleware({ pool, fail }) {
   };
 }
 
-export function createRestaurantService({ pool, executeSale, saleHelpers }) {
+export function createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema }) {
   return {
     async listTables(orgId) {
       const result = await pool.query(
@@ -516,6 +516,13 @@ export function createRestaurantService({ pool, executeSale, saleHelpers }) {
 
 
     async billOrder({ orgId, orderId, body, req }) {
+      if (typeof ensureSaleSchema === "function") {
+        try {
+          await ensureSaleSchema();
+        } catch (error) {
+          throw operationError("TAX_MIGRATION_FAILED", "Unable to prepare tax settings.");
+        }
+      }
       if (typeof executeSale !== "function" || !saleHelpers) {
         throw operationError("SALE_SERVICE_NOT_CONFIGURED", "Shared sale transaction is not configured.");
       }
@@ -766,6 +773,28 @@ export function createRestaurantService({ pool, executeSale, saleHelpers }) {
       }
     },
 
+
+    async orderInvoice({ orgId, orderId }) {
+      const result = await pool.query(
+        "select i.* from restaurant_orders o join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id " +
+        "where o.organization_id=$1 and o.id=$2",
+        [orgId, orderId]
+      );
+      if (!result.rowCount) throw operationError("INVOICE_NOT_FOUND", "This table order does not have an invoice.");
+      const invoice = result.rows[0];
+      const items = await pool.query(
+        "select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total " +
+        "from invoice_items where invoice_id=$1 order by id",
+        [invoice.id]
+      );
+      const payments = await pool.query(
+        "select id,method,amount,currency_code,status,reference,created_at " +
+        "from payments where organization_id=$1 and invoice_id=$2 and status='paid' order by created_at,id",
+        [orgId, invoice.id]
+      );
+      return { invoice, items: items.rows, payments: payments.rows };
+    },
+
     async printableKot({ orgId, kotId }) {
       const result = await pool.query(
         "select k.*,t.table_number,t.area,o.status order_status,o.created_at order_created_at " +
@@ -810,10 +839,16 @@ function sendOperationError(res, error, fail) {
     INVOICE_NOT_PAYABLE: 409,
     OVERPAYMENT: 409,
     INVOICE_NOT_FOUND: 404,
-    SALE_SERVICE_NOT_CONFIGURED: 503
+    SALE_SERVICE_NOT_CONFIGURED: 503,
+    TAX_MIGRATION_FAILED: 503
   };
   const code = error.code || "RESTAURANT_OPERATION_FAILED";
   const message = error.message || "Restaurant operation failed.";
+  if (code === "INSUFFICIENT_STOCK") {
+    return fail(res, 409, "INSUFFICIENT_STOCK",
+      "Not enough stock for " + error.product + ".",
+      { available: error.available, requested: error.requested });
+  }
   if (error.code === "23505") {
     const constraint = String(error.constraint || "");
     if (constraint === "ux_restaurant_orders_active_table") {
@@ -836,9 +871,9 @@ function sendOperationError(res, error, fail) {
   return fail(res, statuses[code] || 500, code, message, error.details);
 }
 
-export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, saleHelpers }) {
+export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, saleHelpers, ensureSaleSchema }) {
   const router = express.Router();
-  const service = createRestaurantService({ pool, executeSale, saleHelpers });
+  const service = createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema });
   router.use(auth);
   router.use(createRestaurantAccessMiddleware({ pool, fail }));
 
@@ -920,6 +955,8 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
     const body = parseBody(orderPaymentSchema, req);
     return service.recordOrderPayment({ orgId: req.user.orgId, orderId: req.params.orderId, body, req });
   }, true));
+  router.get("/orders/:orderId/invoice", endpoint((req) =>
+    service.orderInvoice({ orgId: req.user.orgId, orderId: req.params.orderId })));
   router.get("/kots/:kotId/printable", endpoint((req) =>
     service.printableKot({ orgId: req.user.orgId, kotId: req.params.kotId })));
 

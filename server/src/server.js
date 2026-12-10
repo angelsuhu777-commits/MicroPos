@@ -203,7 +203,8 @@ function requireDb(res){
 app.use("/api/restaurant", createRestaurantRouter({
   pool, auth, fail, ok,
   executeSale: executeSaleTransaction,
-  saleHelpers: { storeFor, nextNumber, audit, sbSafe }
+  saleHelpers: { storeFor, nextNumber, audit, sbSafe },
+  ensureSaleSchema: ensureGstColumn
 }));
 
 const signupSchema=z.object({

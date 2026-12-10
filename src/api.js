@@ -96,6 +96,7 @@ export const api={
   printableRestaurantKot:(id)=>request("/api/restaurant/kots/"+encodeURIComponent(id)+"/printable"),
   billRestaurantOrder:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/bill",{method:"POST",body:JSON.stringify(body)}),
   payRestaurantOrder:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/payments",{method:"POST",body:JSON.stringify(body)}),
+  restaurantOrderInvoice:(id)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/invoice"),
   createRazorpayOrder:()=>request("/api/create-order",{method:"POST",body:JSON.stringify({})}),
   verifyRazorpayPayment:(body)=>request("/api/verify-payment",{method:"POST",body:JSON.stringify(body)})
 };
