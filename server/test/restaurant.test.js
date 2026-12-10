@@ -221,6 +221,33 @@ test("cancelSentItem creates a numbered cancellation KOT containing the reason",
 
 const invoiceId = "10000000-0000-4000-8000-000000000007";
 
+function billingQueryOrder(state) {
+  return state.queries.map(({ sql }) => {
+    const query = sql.trim();
+    if (query === "BEGIN") return "begin";
+    if (query === "COMMIT") return "commit";
+    if (query === "ROLLBACK") return "rollback";
+    if (/select business_mode from organizations where id=\$1 for update/i.test(query)) return "organization_lock";
+    if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(query)) return "order_lock";
+    if (/select \* from restaurant_order_items where organization_id=\$1 and order_id=\$2 order by created_at,id for update/i.test(query)) return "order_items_lock";
+    if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "bill_idempotency_check";
+    if (/select \* from invoices where organization_id=\$1 and id=\$2 for update/i.test(query)) return "invoice_lock";
+    if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(query)) return "invoice_by_id";
+    if (/select currency_code from organizations where id=\$1/i.test(query)) return "organization_currency";
+    if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "payment_idempotency_check";
+    if (/select greatest\(0::numeric, i\.grand_total/i.test(query)) return "replay_balance";
+    if (/select i\.grand_total - greatest\(i\.paid_total/i.test(query)) return "outstanding_balance";
+    if (/insert into payments\(/i.test(query)) return "payment_insert";
+    if (/update invoices set paid_total=/i.test(query)) return "invoice_update";
+    if (/update restaurant_orders set invoice_id=/i.test(query)) return "order_billed";
+    if (/update restaurant_orders set status='closed'/i.test(query)) return "order_closed";
+    if (/update restaurant_orders set version=/i.test(query)) return "order_version";
+    if (/insert into audit_logs\(/i.test(query)) return "audit";
+    if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(query)) return "invoice_items";
+    return "unexpected:" + query.replace(/\s+/g, " ").slice(0, 90);
+  });
+}
+
 function billingFixture(options = {}) {
   const state = {
     order: {
@@ -235,11 +262,13 @@ function billingFixture(options = {}) {
     payments: [],
     paymentInserts: [],
     orderUpdates: [],
-    invoiceUpdates: []
+    invoiceUpdates: [],
+    queries: []
   };
 
   const client = {
     async query(sql, params = []) {
+      state.queries.push({ sql, params });
       if (/select business_mode from organizations where id=\$1 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
       }
@@ -381,6 +410,11 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.equal(result.order.status, "billed");
   assert.equal(state.order.invoice_id, invoiceId);
   assert.ok(state.order.billed_at);
+  assert.deepEqual(billingQueryOrder(state), [
+    "begin", "organization_lock", "order_lock", "order_items_lock",
+    "bill_idempotency_check", "organization_currency", "order_billed",
+    "audit", "invoice_items", "commit"
+  ]);
 });
 
 test("billOrder propagates stock shortage from the shared sale transaction without billing the order", async () => {
@@ -475,6 +509,14 @@ test("partial then full payment keeps the table billed until the final payment",
   assert.equal(final.order.status, "closed");
   assert.ok(final.order.closed_at);
   assert.ok(state.orderUpdates.some(entry => /status='closed'/.test(entry.sql)));
+  assert.deepEqual(billingQueryOrder(state), [
+    "begin", "organization_lock", "order_lock", "invoice_lock",
+    "payment_idempotency_check", "outstanding_balance", "payment_insert",
+    "invoice_update", "order_version", "audit", "audit", "commit",
+    "begin", "organization_lock", "order_lock", "invoice_lock",
+    "payment_idempotency_check", "outstanding_balance", "payment_insert",
+    "invoice_update", "order_closed", "audit", "audit", "commit"
+  ]);
 });
 
 test("duplicate payment retry with the same idempotency key does not insert twice", async () => {

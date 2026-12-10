@@ -173,13 +173,14 @@ async function lockOpenOrder(client, orgId, orderId) {
 
 async function loadOrder(pool, orgId, orderId) {
   const orderResult = await pool.query(
-    "select o.*,t.table_number,t.area,t.capacity,coalesce(c.name,'Walk-in customer') customer_name," +
-    "inv.invoice_number,inv.status invoice_status,inv.grand_total invoice_grand_total,inv.paid_total invoice_paid_total," +
-    "inv.tax_total invoice_tax_total,inv.discount_total invoice_discount_total,inv.subtotal invoice_subtotal,inv.tax_snapshot invoice_tax_snapshot " +
-    "from restaurant_orders o join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id " +
-    "left join customers c on c.organization_id=o.organization_id and c.id=o.customer_id " +
-    "left join invoices inv on inv.organization_id=o.organization_id and inv.id=o.invoice_id "
-    "where o.organization_id=$1 and o.id=$2",
+    `select o.*,t.table_number,t.area,t.capacity,coalesce(c.name,'Walk-in customer') customer_name,
+      inv.invoice_number,inv.status invoice_status,inv.grand_total invoice_grand_total,inv.paid_total invoice_paid_total,
+      inv.tax_total invoice_tax_total,inv.discount_total invoice_discount_total,inv.subtotal invoice_subtotal,inv.tax_snapshot invoice_tax_snapshot
+    from restaurant_orders o
+    join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
+    left join customers c on c.organization_id=o.organization_id and c.id=o.customer_id
+    left join invoices inv on inv.organization_id=o.organization_id and inv.id=o.invoice_id
+    where o.organization_id=$1 and o.id=$2`,
     [orgId, orderId]);
   if (!orderResult.rowCount) throw operationError("ORDER_NOT_FOUND", "Restaurant order not found.");
   const items = await pool.query(
@@ -223,15 +224,16 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
   return {
     async listTables(orgId) {
       const result = await pool.query(
-        "select t.*,o.id active_order_id,o.status active_order_status," +
-        "coalesce((select count(*) from restaurant_order_items oi where oi.organization_id=t.organization_id and oi.order_id=o.id),0)::int item_count," +
-        "i.id active_invoice_id,coalesce(i.grand_total-greatest(i.paid_total," +
-        "coalesce((select sum(p.amount) from payments p where p.organization_id=o.organization_id and p.invoice_id=i.id and p.status='paid'),0)+" +
-        "coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=o.organization_id and cp.invoice_id=i.id),0))-" +
-        "coalesce((select sum(r.total) from returns r where r.organization_id=o.organization_id and r.invoice_id=i.id and r.status='completed'),0),0) active_invoice_balance " +
-        "from restaurant_tables t left join restaurant_orders o on o.organization_id=t.organization_id and o.table_id=t.id and o.status in ('open','billed') " +
-        "left join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id "
-        "where t.organization_id=$1 and t.is_active=true order by t.sort_order,t.table_number",
+        `select t.*,o.id active_order_id,o.status active_order_status,
+          coalesce((select count(*) from restaurant_order_items oi where oi.organization_id=t.organization_id and oi.order_id=o.id),0)::int item_count,
+          i.id active_invoice_id,coalesce(i.grand_total-greatest(i.paid_total,
+            coalesce((select sum(p.amount) from payments p where p.organization_id=o.organization_id and p.invoice_id=i.id and p.status='paid'),0)+
+            coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=o.organization_id and cp.invoice_id=i.id),0))-
+            coalesce((select sum(r.total) from returns r where r.organization_id=o.organization_id and r.invoice_id=i.id and r.status='completed'),0),0) active_invoice_balance
+        from restaurant_tables t
+        left join restaurant_orders o on o.organization_id=t.organization_id and o.table_id=t.id and o.status in ('open','billed')
+        left join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id
+        where t.organization_id=$1 and t.is_active=true order by t.sort_order,t.table_number`,
         [orgId]);
       return { items: result.rows };
     },
