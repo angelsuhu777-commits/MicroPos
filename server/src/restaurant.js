@@ -44,12 +44,11 @@ function operationError(code, message, details) {
 }
 
 export function unsentQuantity(item) {
-  return Math.max(0, Number(item.quantity || 0) -
-    Number(item.sent_quantity || 0) - Number(item.cancelled_quantity || 0));
+  return Math.max(0, Number(item.quantity || 0) - Number(item.sent_quantity || 0));
 }
 
 export function validateEditableQuantity(item, quantity) {
-  const minimum = Number(item.sent_quantity || 0) + Number(item.cancelled_quantity || 0);
+  const minimum = Number(item.sent_quantity || 0);
   if (!Number.isFinite(Number(quantity)) || Number(quantity) < minimum || Number(quantity) <= 0) {
     throw operationError("SENT_ITEM_QUANTITY_LOCKED",
       "Quantity cannot be lower than the quantity already sent or cancelled.",
@@ -384,14 +383,17 @@ export function createRestaurantService({ pool }) {
         const prior = await client.query(
           "select * from restaurant_kots where organization_id=$1 and idempotency_key=$2",
           [orgId, body.idempotency_key]);
-        if (prior.rowCount) return { kot: prior.rows[0], idempotent: true };
+        if (prior.rowCount) {
+          if (prior.rows[0].order_id !== orderId) throw operationError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used for another order.");
+          return { kot: prior.rows[0], idempotent: true };
+        }
         const order = await lockOpenOrder(client, orgId, orderId);
         const table = (await client.query(
           "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
           [orgId, order.table_id])).rows[0];
         const items = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 " +
-          "and quantity>sent_quantity+cancelled_quantity order by created_at,id for update",
+          "and quantity>sent_quantity order by created_at,id for update",
           [orgId, orderId]);
         const unsent = items.rows.map((item) => ({ ...item, quantity: unsentQuantity(item) }))
           .filter((item) => item.quantity > 0);
@@ -529,7 +531,7 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
     return async (req, res) => {
       if (!pool) return fail(res, 503, "DATABASE_NOT_CONFIGURED", "Database is not configured.");
       try {
-        const value = await callback(req);
+        const value = await callback(req, res);
         const status = value && value.idempotent ? 200 : (created ? 201 : 200);
         return ok(res, value, status);
       } catch (error) {
@@ -548,18 +550,18 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
 
   router.get("/tables", endpoint((req) => service.listTables(req.user.orgId)));
   router.post("/tables", ownerOnly, endpoint((req) => {
-    const body = parseBody(tableCreateSchema, req, req.res);
+    const body = parseBody(tableCreateSchema, req, res);
     return service.createTable({ orgId: req.user.orgId, userId: req.user.sub, body, req });
   }, true));
   router.patch("/tables/:tableId", ownerOnly, endpoint((req) => {
-    const body = parseBody(tableUpdateSchema, req, req.res);
+    const body = parseBody(tableUpdateSchema, req, res);
     return service.updateTable({ orgId: req.user.orgId, tableId: req.params.tableId, body, req });
   }));
   router.delete("/tables/:tableId", ownerOnly, endpoint((req) =>
     service.archiveTable({ orgId: req.user.orgId, tableId: req.params.tableId, req })));
 
   router.post("/tables/:tableId/open", endpoint((req) => {
-    const body = parseBody(openOrderSchema, req, req.res);
+    const body = parseBody(openOrderSchema, req, res);
     return service.openTable({ orgId: req.user.orgId, userId: req.user.sub,
       tableId: req.params.tableId, body, req });
   }, true));
@@ -568,12 +570,12 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
   router.get("/orders/:orderId", endpoint((req) =>
     service.getOrder({ orgId: req.user.orgId, orderId: req.params.orderId })));
   router.post("/orders/:orderId/items", endpoint((req) => {
-    const body = parseBody(addItemSchema, req, req.res);
+    const body = parseBody(addItemSchema, req, res);
     return service.addItem({ orgId: req.user.orgId, userId: req.user.sub,
       orderId: req.params.orderId, body, req });
   }, true));
   router.patch("/orders/:orderId/items/:itemId", endpoint((req) => {
-    const body = parseBody(updateItemSchema, req, req.res);
+    const body = parseBody(updateItemSchema, req, res);
     return service.updateItem({ orgId: req.user.orgId, orderId: req.params.orderId,
       itemId: req.params.itemId, body, req });
   }));
@@ -581,12 +583,12 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
     service.removeItem({ orgId: req.user.orgId, orderId: req.params.orderId,
       itemId: req.params.itemId, req })));
   router.post("/orders/:orderId/kots", endpoint((req) => {
-    const body = parseBody(sendKotSchema, req, req.res);
+    const body = parseBody(sendKotSchema, req, res);
     return service.sendKot({ orgId: req.user.orgId, userId: req.user.sub,
       orderId: req.params.orderId, body, req });
   }, true));
   router.post("/orders/:orderId/items/:itemId/cancel", endpoint((req) => {
-    const body = parseBody(cancelItemSchema, req, req.res);
+    const body = parseBody(cancelItemSchema, req, res);
     return service.cancelSentItem({ orgId: req.user.orgId, userId: req.user.sub,
       orderId: req.params.orderId, itemId: req.params.itemId, body, req });
   }, true));
