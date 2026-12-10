@@ -453,5 +453,5 @@ BEGIN
       ADD CONSTRAINT restaurant_kots_status_check
       CHECK (status IN ('new', 'preparing', 'ready', 'served'));
   END IF;
-END
+END;
 $migration$;

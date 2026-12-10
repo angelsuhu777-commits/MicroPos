@@ -232,7 +232,12 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       const result = await pool.query(
         `select t.*,o.id active_order_id,o.status active_order_status,
           coalesce((select count(*) from restaurant_order_items oi where oi.organization_id=t.organization_id and oi.order_id=o.id),0)::int item_count,
-          exists(select 1 from restaurant_kots rk where rk.organization_id=t.organization_id and rk.table_id=t.id and rk.status='ready') ready_kot,
+          exists(
+            select 1 from restaurant_kots rk
+            join restaurant_orders ro on ro.organization_id=rk.organization_id and ro.id=rk.order_id
+            where rk.organization_id=t.organization_id and rk.table_id=t.id
+              and ro.status in ('open','billed') and rk.status='ready'
+          ) ready_kot,
           i.id active_invoice_id,coalesce(i.grand_total-greatest(i.paid_total,
             coalesce((select sum(p.amount) from payments p where p.organization_id=o.organization_id and p.invoice_id=i.id and p.status='paid'),0)+
             coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=o.organization_id and cp.invoice_id=i.id),0))-

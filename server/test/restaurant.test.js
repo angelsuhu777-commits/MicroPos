@@ -653,13 +653,13 @@ function kitchenFixture({ status = "new", kotType = "items" } = {}) {
   const client = {
     async query(sql, params = []) {
       state.queries.push({ sql, params });
-      if (/select business_mode from organizations where id=\\$1 for update/i.test(sql)) {
+      if (/select business_mode from organizations where id=\$1 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
       }
-      if (/select \\* from restaurant_kots[\\s\\S]*for update/i.test(sql)) {
+      if (/select \* from restaurant_kots[\s\S]*for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ ...state.kot }] };
       }
-      if (/update restaurant_kots[\\s\\S]*set status=\\$3/i.test(sql)) {
+      if (/update restaurant_kots[\s\S]*set status=\$3/i.test(sql)) {
         state.updates++;
         const next = params[2];
         state.kot = {
@@ -684,7 +684,7 @@ function kitchenFixture({ status = "new", kotType = "items" } = {}) {
     connect: async () => client,
     async query(sql, params = []) {
       state.queries.push({ sql, params });
-      if (/from restaurant_kots k[\\s\\S]*where k\\.organization_id=\\$1/i.test(sql)) {
+      if (/from restaurant_kots k[\s\S]*where k\.organization_id=\$1/i.test(sql)) {
         return { rowCount: 1, rows: [{
           ...state.kot, kind: state.kot.kot_type, table_number: "T1",
           area: "Main", items: state.kot.snapshot.items
@@ -703,9 +703,9 @@ test("Kitchen KOT list returns active-store tickets oldest-first and includes ca
   assert.equal(result.items[0].table_number, "T1");
   assert.equal(result.items[0].kind, "cancellation");
   assert.deepEqual(result.items[0].items, [{ name: "Tea", quantity: 2 }]);
-  assert.match(state.queries[0].sql, /s\\.is_active=true/);
-  assert.match(state.queries[0].sql, /k\\.status in \\('new','preparing','ready'\\)/);
-  assert.match(state.queries[0].sql, /order by k\\.created_at asc,k\\.kot_number asc/i);
+  assert.match(state.queries[0].sql, /s\.is_active=true/);
+  assert.match(state.queries[0].sql, /k\.status in \('new','preparing','ready'\)/);
+  assert.match(state.queries[0].sql, /order by k\.created_at asc,k\.kot_number asc/i);
 });
 
 test("Kitchen KOT status moves New to Preparing to Ready to Served and sets timestamps", async () => {
@@ -765,7 +765,7 @@ test("migration 0006 adds KOT status lifecycle and mirrors the database schema",
   const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
   assert.match(migration, /add column if not exists status text not null default 'new'/i);
   assert.match(migration, /restaurant_kots_status_check/);
-  assert.match(migration, /check \\(status in \\('new', 'preparing', 'ready', 'served'\\)\\)/i);
+  assert.match(migration, /check \(status in \('new', 'preparing', 'ready', 'served'\)\)/i);
   assert.match(migration, /add column if not exists preparing_at timestamptz/i);
   assert.match(migration, /add column if not exists ready_at timestamptz/i);
   assert.match(migration, /add column if not exists served_at timestamptz/i);
