@@ -78,13 +78,38 @@ function fixture(options = {}) {
     }
   };
   const helpers = {
-    async storeFor(_client, orgId, storeId) {
+    async storeFor(client, orgId, storeId) {
       assert.equal(orgId, ORG_ID);
+      const result = await client.query(
+        "select id from stores where id=$1 and organization_id=$2 and is_active=true",
+        [storeId, orgId]
+      );
+      assert.equal(result.rows[0]?.id ?? storeId, storeId);
       return storeId || STORE_ID;
     },
-    async nextNumber() { return "INV-000001"; },
-    async audit(_client, req, action, entityType, entityId, before, after) {
+    async nextNumber(client, orgId) {
+      // Match server.js nextNumber(): lock/read the invoice sequence before insert.
+      const result = await client.query(
+        "select invoice_prefix,invoice_next from business_settings where organization_id=$1 for update",
+        [orgId]
+      );
+      const settings = result.rows[0];
+      if (settings) {
+        await client.query(
+          "update business_settings set invoice_next=invoice_next+1,updated_at=now() where organization_id=$1",
+          [orgId]
+        );
+      }
+      return "INV-000001";
+    },
+    async audit(client, req, action, entityType, entityId, before, after) {
       state.auditCalls.push({ req, action, entityType, entityId, before, after });
+      await client.query(
+        "insert into audit_logs(organization_id,user_id,action,entity_type,entity_id,before_data,after_data,ip_address,user_agent) values($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9)",
+        [ORG_ID, USER_ID, action, entityType, entityId,
+          before == null ? null : JSON.stringify(before),
+          after == null ? null : JSON.stringify(after), req.ip, req.get("user-agent")]
+      );
     },
     sbSafe() { return true; }
   };
@@ -112,7 +137,11 @@ function saleQueryOrder(state) {
   return state.queries.map(({ sql }) => {
     if (/select \* from invoices where organization_id=\$1 and idempotency_key=\$2/i.test(sql)) return "idempotency_lookup";
     if (/select \* from organizations where id=\$1/i.test(sql)) return "organization";
+    if (/select id from stores where id=\$1 and organization_id=\$2 and is_active=true/i.test(sql)) return "store_lookup";
     if (/select tax_mode from business_settings/i.test(sql)) return "tax_settings";
+    if (/select invoice_prefix,invoice_next from business_settings where organization_id=\$1 for update/i.test(sql)) return "invoice_number_lookup";
+    if (/update business_settings set invoice_next=invoice_next\+1/i.test(sql)) return "invoice_number_update";
+    if (/insert into audit_logs\(/i.test(sql)) return "audit";
     if (/select p\.\*,coalesce\(tp\.rate,0\) tax_rate/i.test(sql)) return "active_product";
     if (/select quantity from stock_balances/i.test(sql)) return "stock_balance";
     if (/select negative_stock_allowed from business_settings/i.test(sql)) return "negative_stock_setting";
@@ -138,8 +167,9 @@ test("Retail GST enabled applies configured tax using exclusive pricing", async 
   assert.equal(f.state.paymentParams[0][2], "cash");
   assert.equal(f.state.paymentParams[0][3], 118);
   assert.deepEqual(saleQueryOrder(f.state), [
-    "idempotency_lookup", "organization", "tax_settings", "active_product",
-    "stock_balance", "invoice_insert", "invoice_item_insert", "payment_insert"
+    "idempotency_lookup", "store_lookup", "organization", "tax_settings", "active_product",
+    "stock_balance", "invoice_number_lookup", "invoice_insert", "invoice_item_insert",
+    "payment_insert", "audit"
   ]);
   assert.equal(f.state.auditCalls.length, 1);
 });
