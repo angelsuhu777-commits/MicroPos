@@ -110,9 +110,15 @@ test("business-mode update locks and updates only the session organization and a
   assert.equal(released, true);
 });
 
-test("retail and restaurant visibility maps are identical in this foundation phase", () => {
+test("Tables is present only in Restaurant; the Retail module list remains unchanged", () => {
+  assert.deepEqual(BUSINESS_MODE_MODULES.retail, [
+    "dashboard", "billing", "products", "inventory", "purchases",
+    "customers", "suppliers", "reports", "returns", "settings"
+  ]);
+  assert.ok(BUSINESS_MODE_MODULES.restaurant.includes("tables"));
+  assert.equal(BUSINESS_MODE_MODULES.retail.includes("tables"), false);
   assert.deepEqual(
-    BUSINESS_MODE_MODULES.restaurant,
+    BUSINESS_MODE_MODULES.restaurant.filter((module) => module !== "tables"),
     BUSINESS_MODE_MODULES.retail
   );
 });
@@ -209,5 +215,35 @@ test("business-mode transaction rolls back and releases the client if auditing f
 
   assert.ok(statements.includes("ROLLBACK"));
   assert.equal(statements.includes("COMMIT"), false);
+  assert.equal(released, true);
+});
+
+
+test("restaurant to retail mode switch is rejected while open or billed orders exist", async () => {
+  const statements = [];
+  let released = false;
+  const client = {
+    async query(sql) {
+      statements.push(sql);
+      if (/SELECT business_mode FROM organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select count\(\*\)::int active_count from restaurant_orders/i.test(sql)) {
+        return { rowCount: 1, rows: [{ active_count: 2 }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() { released = true; }
+  };
+  const pool = { async connect() { return client; } };
+  await assert.rejects(
+    updateOrganizationBusinessMode({
+      pool, orgId: "session-organization", userId: "session-user", businessMode: "retail"
+    }),
+    (error) => error.code === "RESTAURANT_ORDERS_ACTIVE" && /open or billed/.test(error.message)
+  );
+  assert.ok(statements.some((sql) => /status in \('open','billed'\)/i.test(sql)));
+  assert.equal(statements.some((sql) => /UPDATE organizations SET business_mode/i.test(sql)), false);
+  assert.ok(statements.includes("ROLLBACK"));
   assert.equal(released, true);
 });
