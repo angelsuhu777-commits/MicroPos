@@ -5,6 +5,8 @@ create unique index if not exists ux_stores_org_id
   on stores(organization_id,id);
 create unique index if not exists ux_products_org_id
   on products(organization_id,id);
+create unique index if not exists ux_invoices_org_id_restaurant
+  on invoices(organization_id,id);
 create unique index if not exists ux_invoices_org_id
   on invoices(organization_id,id);
 

@@ -63,6 +63,19 @@ export async function updateOrganizationBusinessMode({
     }
 
     const previousMode = normalizeBusinessMode(organization.rows[0].business_mode);
+    if (previousMode === "restaurant" && businessMode === "retail") {
+      const activeOrders = await client.query(
+        "select count(*)::int active_count from restaurant_orders where organization_id=$1 and status in ('open','billed')",
+        [orgId]
+      );
+      const activeCount = Number(activeOrders.rows[0]?.active_count || 0);
+      if (activeCount > 0) {
+        throw Object.assign(
+          new Error("Cannot switch to Retail while restaurant orders are open or billed. Complete billing and close every table session first."),
+          { code: "RESTAURANT_ORDERS_ACTIVE", details: { active_orders: activeCount } }
+        );
+      }
+    }
     await client.query(
       "UPDATE organizations SET business_mode = $2, updated_at = now() WHERE id = $1",
       [orgId, businessMode]

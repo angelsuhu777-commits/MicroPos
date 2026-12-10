@@ -17,6 +17,7 @@ import { recordSupplierPayment, samePaymentRequest } from "./supplier-payment.js
 import { recordCustomerPayment, sameCustomerPaymentRequest } from "./customer-payment.js";
 import { hasCustomerFinancePermission } from "./ledger-permissions.js";
 import { normalizeBusinessMode, canChangeBusinessMode, validateBusinessModePayload, updateOrganizationBusinessMode } from "./business-mode.js";
+import { createRestaurantRouter } from "./restaurant.js";
 
 const { Pool } = pg;
 const __filename = fileURLToPath(import.meta.url);
@@ -197,6 +198,8 @@ function requireDb(res){
   if(!pool){ fail(res,503,"DATABASE_NOT_CONFIGURED","Database is not configured."); return false; }
   return true;
 }
+
+app.use("/api/restaurant", createRestaurantRouter({ pool, auth, fail, ok }));
 
 const signupSchema=z.object({
   email:z.string().email().max(320),
@@ -1080,6 +1083,7 @@ app.patch("/api/business-mode",auth,async function(req,res){
     return ok(res,{business_mode:businessMode});
   }catch(e){
     if(e.code==="ORGANIZATION_NOT_FOUND")return fail(res,404,"NOT_FOUND","Organization not found.");
+    if(e.code==="RESTAURANT_ORDERS_ACTIVE")return fail(res,409,e.code,e.message,e.details);
     console.error("Business mode update failed",e);
     return fail(res,500,"BUSINESS_MODE_UPDATE_FAILED","Unable to update business mode.");
   }

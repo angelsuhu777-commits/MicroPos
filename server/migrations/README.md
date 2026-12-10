@@ -1,10 +1,11 @@
 # PostgreSQL migrations
 
-This directory contains three additive, versioned PostgreSQL schema migrations:
+This directory contains four additive, versioned PostgreSQL schema migrations:
 
 - `0001_create_supplier_payments.sql`
 - `0002_create_customer_payments.sql`
 - `0003_add_business_mode.sql`
+- `0004_restaurant_tables_orders_kots.sql`
 
 The migration set extends an existing database baseline; it is not an initial-schema
 migration. This README does not establish, inspect, or modify the state of any

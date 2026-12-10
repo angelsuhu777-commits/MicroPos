@@ -485,6 +485,7 @@ export function createRestaurantService({ pool }) {
 function sendOperationError(res, error, fail) {
   const statuses = {
     DATABASE_NOT_CONFIGURED: 503,
+    VALIDATION_ERROR: 400,
     TABLE_NOT_FOUND: 404,
     STORE_NOT_FOUND: 404,
     CUSTOMER_NOT_FOUND: 404,
@@ -542,8 +543,7 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
   function parseBody(schema, req, res) {
     const parsed = schema.safeParse(req.body || {});
     if (!parsed.success) {
-      fail(res, 400, "VALIDATION_ERROR", "Invalid restaurant request.", parsed.error.issues);
-      return null;
+      throw operationError("VALIDATION_ERROR", "Invalid restaurant request.", parsed.error.issues);
     }
     return parsed.data;
   }

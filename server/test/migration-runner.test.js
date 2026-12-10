@@ -74,12 +74,18 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const businessModeChecksum = createHash("sha256").update(businessModeMigration, "utf8").digest("hex");
+  const restaurantMigration = await fs.readFile(
+    new URL("../migrations/0004_restaurant_tables_orders_kots.sql", import.meta.url),
+    "utf8"
+  );
+  const restaurantChecksum = createHash("sha256").update(restaurantMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
-  assert.match(result.stdout, /Discovered repository migration files: 3/);
+  assert.match(result.stdout, /Discovered repository migration files: 4/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
+  assert.ok(result.stdout.includes(`4: 0004_restaurant_tables_orders_kots.sql ${restaurantChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -90,7 +96,7 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 3/);
+  assert.match(result.stdout, /Discovered repository migration files: 4/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
@@ -131,7 +137,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode migration is discovered as version 3", async () => {
+test("business mode and restaurant migrations are discovered as versions 3 and 4", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );
@@ -141,8 +147,12 @@ test("business mode migration is discovered as version 3", async () => {
   );
 
   assert.equal(businessModeMigration?.version, 3);
+  const restaurantMigration = migrations.find(
+    (migration) => migration.filename === "0004_restaurant_tables_orders_kots.sql"
+  );
+  assert.equal(restaurantMigration?.version, 4);
   assert.deepEqual(
     migrations.map((migration) => migration.version),
-    [1, 2, 3]
+    [1, 2, 3, 4]
   );
 });
