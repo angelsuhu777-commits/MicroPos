@@ -116,8 +116,6 @@ create table if not exists invoices(
  unique(organization_id,store_id,invoice_number), unique(organization_id,idempotency_key)
 );
 create unique index if not exists ux_invoices_org_id_customer on invoices(organization_id,id,customer_id);
-create unique index if not exists ux_invoices_org_id_restaurant
-  on invoices(organization_id,id);
 create table if not exists invoice_items(
  id uuid primary key default gen_random_uuid(), invoice_id uuid not null references invoices(id) on delete restrict,
  product_id uuid references products(id), description text not null, quantity numeric(19,4) not null check(quantity>0),

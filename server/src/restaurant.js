@@ -51,7 +51,7 @@ export function validateEditableQuantity(item, quantity) {
   const minimum = Number(item.sent_quantity || 0);
   if (!Number.isFinite(Number(quantity)) || Number(quantity) < minimum || Number(quantity) <= 0) {
     throw operationError("SENT_ITEM_QUANTITY_LOCKED",
-      "Quantity cannot be lower than the quantity already sent or cancelled.",
+      "Quantity cannot be lower than the quantity already sent.",
       { minimum_quantity: minimum });
   }
   return Number(quantity);
@@ -162,7 +162,7 @@ async function loadOrder(pool, orgId, orderId) {
     [orgId, orderId]);
   if (!orderResult.rowCount) throw operationError("ORDER_NOT_FOUND", "Restaurant order not found.");
   const items = await pool.query(
-    "select i.*,greatest(i.quantity-i.sent_quantity-i.cancelled_quantity,0) unsent_quantity," +
+    "select i.*,greatest(i.quantity-i.sent_quantity,0) unsent_quantity," +
     "greatest(i.sent_quantity-i.cancelled_quantity,0) cancellable_quantity " +
     "from restaurant_order_items i where i.organization_id=$1 and i.order_id=$2 order by i.created_at,i.id",
     [orgId, orderId]);
