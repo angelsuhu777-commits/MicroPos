@@ -200,7 +200,11 @@ function requireDb(res){
   return true;
 }
 
-app.use("/api/restaurant", createRestaurantRouter({ pool, auth, fail, ok }));
+app.use("/api/restaurant", createRestaurantRouter({
+  pool, auth, fail, ok,
+  executeSale: executeSaleTransaction,
+  saleHelpers: { storeFor, nextNumber, audit, sbSafe }
+}));
 
 const signupSchema=z.object({
   email:z.string().email().max(320),

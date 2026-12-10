@@ -1,5 +1,6 @@
 import express from "express";
 import { z } from "zod";
+import { decimalToUnits, unitsToDecimal } from "./ledger.js";
 
 const uuid = z.string().uuid();
 const positive = z.coerce.number().finite().positive();
@@ -38,6 +39,23 @@ const cancelItemSchema = z.object({
   reason: z.string().trim().min(1).max(500),
   idempotency_key: z.string().trim().min(8).max(200)
 });
+const billOrderSchema = z.object({
+  version: z.coerce.number().int().positive(),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const orderPaymentSchema = z.object({
+  version: z.coerce.number().int().positive(),
+  amount: z.union([
+    z.string().regex(/^\\d{1,15}(?:\\.\\d{1,4})?$/).refine((value) => /[1-9]/.test(value)),
+    z.number().finite().positive().refine((value) => Number.isSafeInteger(value * 10000))
+  ]),
+  method: z.enum(["cash","upi","card","bank","other"]),
+  reference: z.string().max(200).optional().nullable(),
+  idempotency_key: z.string().trim().min(8).max(200)
+}).transform((body) => ({
+  ...body,
+  amount: typeof body.amount === "number" ? body.amount.toFixed(4) : body.amount.trim()
+}));
 
 function operationError(code, message, details) {
   return Object.assign(new Error(message), { code, details });
@@ -198,7 +216,7 @@ export function createRestaurantAccessMiddleware({ pool, fail }) {
   };
 }
 
-export function createRestaurantService({ pool }) {
+export function createRestaurantService({ pool, executeSale, saleHelpers }) {
   return {
     async listTables(orgId) {
       const result = await pool.query(
@@ -488,6 +506,247 @@ export function createRestaurantService({ pool }) {
       });
     },
 
+
+    async billOrder({ orgId, orderId, body, req }) {
+      if (typeof executeSale !== "function" || !saleHelpers) {
+        throw operationError("SALE_SERVICE_NOT_CONFIGURED", "Shared sale transaction is not configured.");
+      }
+      return inTransaction(pool, orgId, async (client) => {
+        const locked = await client.query(
+          "select * from restaurant_orders where organization_id=$1 and id=$2 for update",
+          [orgId, orderId]
+        );
+        if (!locked.rowCount) throw operationError("ORDER_NOT_FOUND", "Restaurant order not found.");
+        const order = locked.rows[0];
+
+        // A request retried after a successful commit returns the same invoice.
+        if (order.invoice_id) {
+          const prior = await client.query(
+            "select * from invoices where organization_id=$1 and id=$2",
+            [orgId, order.invoice_id]
+          );
+          if (prior.rowCount && prior.rows[0].idempotency_key === body.idempotency_key) {
+            const invoiceItems = await client.query(
+              "select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total " +
+              "from invoice_items where invoice_id=$1 order by id",
+              [order.invoice_id]
+            );
+            return { order, invoice: prior.rows[0], items: invoiceItems.rows, idempotent: true };
+          }
+          throw operationError("ORDER_ALREADY_BILLED",
+            "This table order has already been billed. Open the invoice to collect any remaining balance.");
+        }
+        if (order.status !== "open") {
+          throw operationError("ORDER_NOT_OPEN", "Only an open table order can be billed.");
+        }
+        if (Number(order.version) !== Number(body.version)) {
+          throw operationError("VERSION_CONFLICT",
+            "This table order has changed. Refresh the order before billing.",
+            { current_version: Number(order.version) });
+        }
+
+        const itemResult = await client.query(
+          "select * from restaurant_order_items where organization_id=$1 and order_id=$2 order by created_at,id for update",
+          [orgId, orderId]
+        );
+        const unsentItems = itemResult.rows.filter((item) =>
+          Number(item.quantity) > Number(item.sent_quantity)
+        );
+        if (unsentItems.length) {
+          throw operationError("UNSENT_ITEMS_REMAIN",
+            "Send KOT first. Every item quantity must be sent to the kitchen before billing.",
+            { unsent_items: unsentItems.map((item) => ({
+              id: item.id,
+              product_name: item.product_name_snapshot,
+              unsent_quantity: Math.max(0, Number(item.quantity) - Number(item.sent_quantity))
+            })) });
+        }
+        const billableItems = itemResult.rows
+          .map((item) => ({
+            product_id: item.product_id,
+            quantity: Number(item.quantity) - Number(item.cancelled_quantity),
+            unit_price: Number(item.unit_price_snapshot),
+            discount_amount: 0
+          }))
+          .filter((item) => item.quantity > 0);
+        if (!billableItems.length) {
+          throw operationError("NO_BILLABLE_ITEMS", "There are no non-cancelled items to bill.");
+        }
+
+        const usedKey = await client.query(
+          "select id from invoices where organization_id=$1 and idempotency_key=$2 for update",
+          [orgId, body.idempotency_key]
+        );
+        if (usedKey.rowCount) {
+          throw operationError("IDEMPOTENCY_CONFLICT",
+            "This billing idempotency key has already been used by another invoice.");
+        }
+
+        const organization = await client.query(
+          "select currency_code from organizations where id=$1",
+          [orgId]
+        );
+        if (!organization.rowCount) throw operationError("ORGANIZATION_NOT_FOUND", "Organization not found.");
+
+        const saleRequest = {
+          store_id: order.store_id,
+          customer_id: order.customer_id || null,
+          currency_code: organization.rows[0].currency_code || "INR",
+          discount_total: 0,
+          payment_method: "cash",
+          payment_amount: 0,
+          payment_reference: null,
+          items: billableItems,
+          idempotency_key: body.idempotency_key
+        };
+        const created = await executeSale(client, req, saleRequest, saleHelpers);
+        const invoice = created.invoice;
+        const updated = await client.query(
+          "update restaurant_orders set invoice_id=$3,billed_at=now(),status='billed'," +
+          "version=version+1,updated_at=now() where organization_id=$1 and id=$2 and version=$4 returning *",
+          [orgId, orderId, invoice.id, body.version]
+        );
+        if (!updated.rowCount) {
+          throw operationError("VERSION_CONFLICT",
+            "This table order changed while billing. Refresh before trying again.");
+        }
+        await audit(client, req, "bill", "restaurant_order", orderId, order, updated.rows[0]);
+        const invoiceItems = await client.query(
+          "select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total " +
+          "from invoice_items where invoice_id=$1 order by id",
+          [invoice.id]
+        );
+        return {
+          order: updated.rows[0],
+          invoice,
+          items: invoiceItems.rows,
+          idempotent: Boolean(created.idempotent)
+        };
+      });
+    },
+
+    async recordOrderPayment({ orgId, orderId, body, req }) {
+      return inTransaction(pool, orgId, async (client) => {
+        const locked = await client.query(
+          "select * from restaurant_orders where organization_id=$1 and id=$2 for update",
+          [orgId, orderId]
+        );
+        if (!locked.rowCount) throw operationError("ORDER_NOT_FOUND", "Restaurant order not found.");
+        const order = locked.rows[0];
+        if (!order.invoice_id) {
+          throw operationError("ORDER_NOT_BILLED", "Bill this table order before recording a payment.");
+        }
+        const invoiceResult = await client.query(
+          "select * from invoices where organization_id=$1 and id=$2 for update",
+          [orgId, order.invoice_id]
+        );
+        if (!invoiceResult.rowCount) throw operationError("INVOICE_NOT_FOUND", "The table invoice was not found.");
+        const invoice = invoiceResult.rows[0];
+
+        const prior = await client.query(
+          "select * from payments where organization_id=$1 and idempotency_key=$2 for update",
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          const payment = prior.rows[0];
+          const sameRequest = payment.invoice_id === invoice.id &&
+            Number(payment.amount) === Number(body.amount) &&
+            payment.method === body.method &&
+            (payment.reference || null) === (body.reference || null);
+          if (!sameRequest) {
+            throw operationError("IDEMPOTENCY_CONFLICT",
+              "This payment idempotency key has already been used for a different payment.");
+          }
+          const balance = await client.query(
+            "select greatest(0::numeric, i.grand_total - greatest(i.paid_total," +
+            "coalesce((select sum(p.amount) from payments p where p.organization_id=$1 and p.invoice_id=$2 and p.status='paid'),0) +" +
+            "coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=$1 and cp.invoice_id=$2),0)) -" +
+            "coalesce((select sum(r.total) from returns r where r.organization_id=$1 and r.invoice_id=$2 and r.status='completed'),0)) outstanding " +
+            "from invoices i where i.organization_id=$1 and i.id=$2",
+            [orgId, invoice.id]
+          );
+          return {
+            payment,
+            order,
+            invoice,
+            balance: balance.rows[0]?.outstanding ?? "0",
+            idempotent: true
+          };
+        }
+
+        if (order.status !== "billed") {
+          throw operationError("ORDER_NOT_BILLED", "Only a billed table order can receive payments.");
+        }
+        if (Number(order.version) !== Number(body.version)) {
+          throw operationError("VERSION_CONFLICT",
+            "This table order has changed. Refresh before recording payment.",
+            { current_version: Number(order.version) });
+        }
+        if (!["issued", "partially_paid"].includes(invoice.status)) {
+          throw operationError("INVOICE_NOT_PAYABLE", "This invoice is not awaiting payment.");
+        }
+
+        const outstandingResult = await client.query(
+          "select i.grand_total - greatest(i.paid_total," +
+          "coalesce((select sum(p.amount) from payments p where p.organization_id=$1 and p.invoice_id=$2 and p.status='paid'),0) +" +
+          "coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=$1 and cp.invoice_id=$2),0)) -" +
+          "coalesce((select sum(r.total) from returns r where r.organization_id=$1 and r.invoice_id=$2 and r.status='completed'),0) outstanding " +
+          "from invoices i where i.organization_id=$1 and i.id=$2",
+          [orgId, invoice.id]
+        );
+        const remaining = decimalToUnits(outstandingResult.rows[0]?.outstanding ?? "0");
+        const amount = decimalToUnits(body.amount);
+        if (remaining <= 0n) {
+          throw operationError("INVOICE_ALREADY_PAID", "This invoice has no outstanding balance.");
+        }
+        if (amount > remaining) {
+          throw operationError("OVERPAYMENT",
+            "Payment exceeds the invoice's outstanding balance.",
+            { remaining: unitsToDecimal(remaining) });
+        }
+
+        const paymentResult = await client.query(
+          "insert into payments(organization_id,invoice_id,method,amount,currency_code,status,reference,created_by,idempotency_key) " +
+          "values($1,$2,$3,$4,$5,'paid',$6,$7,$8) returning *",
+          [orgId, invoice.id, body.method, body.amount, invoice.currency_code,
+            body.reference || null, req.user.sub, body.idempotency_key]
+        );
+        const payment = paymentResult.rows[0];
+        const nextPaidUnits = decimalToUnits(invoice.paid_total) + amount;
+        const nextPaid = unitsToDecimal(nextPaidUnits);
+        const invoiceStatus = nextPaidUnits >= decimalToUnits(invoice.grand_total)
+          ? "paid" : "partially_paid";
+        const invoiceUpdate = await client.query(
+          "update invoices set paid_total=$3::numeric,status=$4,updated_at=now() " +
+          "where organization_id=$1 and id=$2 returning *",
+          [orgId, invoice.id, nextPaid, invoiceStatus]
+        );
+        const newOutstanding = remaining - amount;
+        const isFullyPaid = newOutstanding <= 0n;
+        const orderUpdate = await client.query(
+          isFullyPaid
+            ? "update restaurant_orders set status='closed',closed_at=now(),version=version+1,updated_at=now() " +
+              "where organization_id=$1 and id=$2 and version=$3 returning *"
+            : "update restaurant_orders set version=version+1,updated_at=now() " +
+              "where organization_id=$1 and id=$2 and version=$3 returning *",
+          [orgId, orderId, body.version]
+        );
+        if (!orderUpdate.rowCount) {
+          throw operationError("VERSION_CONFLICT",
+            "This table order changed while recording payment. Refresh and try again.");
+        }
+        await audit(client, req, "create", "payment", payment.id, null, payment);
+        await audit(client, req, "settle", "restaurant_order", orderId, order, orderUpdate.rows[0]);
+        return {
+          payment,
+          order: orderUpdate.rows[0],
+          invoice: invoiceUpdate.rows[0],
+          balance: unitsToDecimal(newOutstanding < 0n ? 0n : newOutstanding),
+          idempotent: false
+        };
+      });
+    },
+
     async printableKot({ orgId, kotId }) {
       const result = await pool.query(
         "select k.*,t.table_number,t.area,o.status order_status,o.created_at order_created_at " +
@@ -521,7 +780,18 @@ function sendOperationError(res, error, fail) {
     ORDER_NOT_OPEN: 409,
     NO_UNSENT_ITEMS: 409,
     CANCELLATION_QUANTITY_INVALID: 409,
-    IDEMPOTENCY_CONFLICT: 409
+    IDEMPOTENCY_CONFLICT: 409,
+    VERSION_CONFLICT: 409,
+    UNSENT_ITEMS_REMAIN: 409,
+    ORDER_ALREADY_BILLED: 409,
+    ORDER_NOT_OPEN: 409,
+    ORDER_NOT_BILLED: 409,
+    NO_BILLABLE_ITEMS: 409,
+    INVOICE_ALREADY_PAID: 409,
+    INVOICE_NOT_PAYABLE: 409,
+    OVERPAYMENT: 409,
+    INVOICE_NOT_FOUND: 404,
+    SALE_SERVICE_NOT_CONFIGURED: 503
   };
   const code = error.code || "RESTAURANT_OPERATION_FAILED";
   const message = error.message || "Restaurant operation failed.";
@@ -547,9 +817,9 @@ function sendOperationError(res, error, fail) {
   return fail(res, statuses[code] || 500, code, message, error.details);
 }
 
-export function createRestaurantRouter({ pool, auth, fail, ok }) {
+export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, saleHelpers }) {
   const router = express.Router();
-  const service = createRestaurantService({ pool });
+  const service = createRestaurantService({ pool, executeSale, saleHelpers });
   router.use(auth);
   router.use(createRestaurantAccessMiddleware({ pool, fail }));
 
@@ -622,6 +892,14 @@ export function createRestaurantRouter({ pool, auth, fail, ok }) {
     const body = parseBody(cancelItemSchema, req);
     return service.cancelSentItem({ orgId: req.user.orgId, userId: req.user.sub,
       orderId: req.params.orderId, itemId: req.params.itemId, body, req });
+  }, true));
+  router.post("/orders/:orderId/bill", endpoint((req) => {
+    const body = parseBody(billOrderSchema, req);
+    return service.billOrder({ orgId: req.user.orgId, orderId: req.params.orderId, body, req });
+  }, true));
+  router.post("/orders/:orderId/payments", endpoint((req) => {
+    const body = parseBody(orderPaymentSchema, req);
+    return service.recordOrderPayment({ orgId: req.user.orgId, orderId: req.params.orderId, body, req });
   }, true));
   router.get("/kots/:kotId/printable", endpoint((req) =>
     service.printableKot({ orgId: req.user.orgId, kotId: req.params.kotId })));
