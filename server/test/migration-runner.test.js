@@ -100,6 +100,7 @@ test("plan lists repository candidates only and does not infer pending migration
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /4: 0004_restaurant_tables_orders_kots\\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });
