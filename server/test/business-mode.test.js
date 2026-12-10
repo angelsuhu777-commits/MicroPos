@@ -110,17 +110,20 @@ test("business-mode update locks and updates only the session organization and a
   assert.equal(released, true);
 });
 
-test("Tables is present only in Restaurant; the Retail module list remains unchanged", () => {
-  assert.deepEqual(BUSINESS_MODE_MODULES.retail, [
+test("Tables and Kitchen are present only in Restaurant; the Retail module list remains unchanged", () => {
+  const retailModules = [
     "dashboard", "billing", "products", "inventory", "purchases",
     "customers", "suppliers", "reports", "returns", "settings"
-  ]);
-  assert.ok(BUSINESS_MODE_MODULES.restaurant.includes("tables"));
+  ];
+
+  assert.deepEqual(BUSINESS_MODE_MODULES.retail, retailModules);
   assert.equal(BUSINESS_MODE_MODULES.retail.includes("tables"), false);
-  assert.deepEqual(
-    BUSINESS_MODE_MODULES.restaurant.filter((module) => module !== "tables"),
-    BUSINESS_MODE_MODULES.retail
-  );
+  assert.equal(BUSINESS_MODE_MODULES.retail.includes("kitchen"), false);
+  assert.deepEqual(BUSINESS_MODE_MODULES.restaurant, [
+    ...retailModules,
+    "tables",
+    "kitchen"
+  ]);
 });
 
 test("visible modules preserve the original role permissions and apply the mode filter", () => {
