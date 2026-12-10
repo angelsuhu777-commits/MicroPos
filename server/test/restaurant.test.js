@@ -660,7 +660,7 @@ function kitchenFixture({ status = "new", kotType = "items" } = {}) {
       if (/select business_mode from organizations where id=\$1 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
       }
-      if (/select \* from restaurant_kots[\s\S]*for update/i.test(sql)) {
+      if (/select k\.\*[\s\S]*from restaurant_kots k[\s\S]*for update of k/i.test(sql)) {
         return { rowCount: 1, rows: [{ ...state.kot }] };
       }
       if (/update restaurant_kots[\s\S]*set status=\$3/i.test(sql)) {
