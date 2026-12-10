@@ -5,6 +5,7 @@ import {
   assertItemRemovable, buildKotSnapshot, createRestaurantAccessMiddleware,
   createRestaurantService, nextKotNumber, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
+import { BUSINESS_MODE_MODULES, getVisibleModules } from "../src/business-mode.js";
 
 const orgId = "10000000-0000-4000-8000-000000000001";
 const userId = "10000000-0000-4000-8000-000000000002";
@@ -14,9 +15,10 @@ const itemId = "10000000-0000-4000-8000-000000000005";
 const productId = "10000000-0000-4000-8000-000000000006";
 const req = () => ({ user: { orgId, sub: userId }, ip: "127.0.0.1", get: () => "node-test" });
 
-async function checkAccess(mode, user) {
+async function checkAccess(mode, user, requiredPermissions = ["tables"]) {
   let passed = false, failure = null, queryCount = 0;
   const middleware = createRestaurantAccessMiddleware({
+    requiredPermissions,
     pool: { async query(sql, params) {
       queryCount++;
       assert.match(sql, /select business_mode from organizations/i);
@@ -596,4 +598,176 @@ test("a zero-total invoice is immediately closed and frees the table", async () 
   assert.equal(result.invoice.status, "paid");
   assert.equal(result.order.status, "closed");
   assert.ok(result.order.closed_at);
+});
+
+
+test("Kitchen module is restaurant-only and Retail module list remains unchanged", () => {
+  assert.deepEqual(BUSINESS_MODE_MODULES.retail, [
+    "dashboard", "billing", "products", "inventory", "purchases",
+    "customers", "suppliers", "reports", "returns", "settings"
+  ]);
+  assert.equal(BUSINESS_MODE_MODULES.retail.includes("kitchen"), false);
+  assert.equal(BUSINESS_MODE_MODULES.restaurant.includes("kitchen"), true);
+  const modules = BUSINESS_MODE_MODULES.restaurant.map((id) => ({ id }));
+  const kitchenStaff = getVisibleModules({
+    businessMode: "restaurant", modules, role: "cashier", permissions: ["kitchen"]
+  });
+  const retailKitchenStaff = getVisibleModules({
+    businessMode: "retail", modules, role: "cashier", permissions: ["kitchen"]
+  });
+  assert.deepEqual(kitchenStaff.map((module) => module.id), ["kitchen"]);
+  assert.deepEqual(retailKitchenStaff, []);
+});
+
+test("Kitchen permission admits KDS staff but not Tables routes; owners bypass both grants", async () => {
+  const kitchenOnly = await checkAccess("restaurant",
+    { orgId, role: "cashier", permissions: ["kitchen"] }, ["tables", "kitchen"]);
+  const kitchenOnlyOnTablesRoute = await checkAccess("restaurant",
+    { orgId, role: "cashier", permissions: ["kitchen"] }, ["tables"]);
+  const tablesOnlyOnKitchenRoute = await checkAccess("restaurant",
+    { orgId, role: "cashier", permissions: ["tables"] }, ["tables", "kitchen"]);
+  const owner = await checkAccess("restaurant",
+    { orgId, role: "owner", permissions: [] }, ["tables", "kitchen"]);
+  const retailOwner = await checkAccess("retail",
+    { orgId, role: "owner", permissions: [] }, ["tables", "kitchen"]);
+  assert.equal(kitchenOnly.passed, true);
+  assert.equal(kitchenOnlyOnTablesRoute.passed, false);
+  assert.equal(tablesOnlyOnKitchenRoute.passed, true);
+  assert.equal(owner.passed, true);
+  assert.equal(retailOwner.passed, false);
+  assert.equal(retailOwner.failure.code, "RESTAURANT_MODE_REQUIRED");
+});
+
+function kitchenFixture({ status = "new", kotType = "items" } = {}) {
+  const state = {
+    kot: {
+      id: "10000000-0000-4000-8000-000000000007",
+      organization_id: orgId, order_id: orderId, table_id: tableId,
+      kot_number: 2, kot_type: kotType, status, version: 1,
+      snapshot: { items: [{ name: "Tea", quantity: 2 }] },
+      created_at: new Date("2026-12-10T08:00:00.000Z"),
+      preparing_at: null, ready_at: null, served_at: null
+    },
+    queries: [], updates: 0, audits: 0
+  };
+  const client = {
+    async query(sql, params = []) {
+      state.queries.push({ sql, params });
+      if (/select business_mode from organizations where id=\\$1 for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select \\* from restaurant_kots[\\s\\S]*for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ ...state.kot }] };
+      }
+      if (/update restaurant_kots[\\s\\S]*set status=\\$3/i.test(sql)) {
+        state.updates++;
+        const next = params[2];
+        state.kot = {
+          ...state.kot,
+          status: next,
+          preparing_at: next === "preparing" ? (state.kot.preparing_at || new Date()) : state.kot.preparing_at,
+          ready_at: next === "ready" ? (state.kot.ready_at || new Date()) : state.kot.ready_at,
+          served_at: next === "served" ? (state.kot.served_at || new Date()) : state.kot.served_at,
+          version: state.kot.version + 1
+        };
+        return { rowCount: 1, rows: [{ ...state.kot }] };
+      }
+      if (/insert into audit_logs/i.test(sql)) {
+        state.audits++;
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {}
+  };
+  const pool = {
+    connect: async () => client,
+    async query(sql, params = []) {
+      state.queries.push({ sql, params });
+      if (/from restaurant_kots k[\\s\\S]*where k\\.organization_id=\\$1/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          ...state.kot, kind: state.kot.kot_type, table_number: "T1",
+          area: "Main", items: state.kot.snapshot.items
+        }] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+  };
+  return { state, pool };
+}
+
+test("Kitchen KOT list returns active-store tickets oldest-first and includes cancellation kind", async () => {
+  const { state, pool } = kitchenFixture({ status: "new", kotType: "cancellation" });
+  const result = await createRestaurantService({ pool }).listKitchenKots(orgId);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].table_number, "T1");
+  assert.equal(result.items[0].kind, "cancellation");
+  assert.deepEqual(result.items[0].items, [{ name: "Tea", quantity: 2 }]);
+  assert.match(state.queries[0].sql, /s\\.is_active=true/);
+  assert.match(state.queries[0].sql, /k\\.status in \\('new','preparing','ready'\\)/);
+  assert.match(state.queries[0].sql, /order by k\\.created_at asc,k\\.kot_number asc/i);
+});
+
+test("Kitchen KOT status moves New to Preparing to Ready to Served and sets timestamps", async () => {
+  const { state, pool } = kitchenFixture();
+  const service = createRestaurantService({ pool });
+  const preparing = await service.updateKotStatus({ orgId, kotId: state.kot.id, status: "preparing", req: req() });
+  assert.equal(preparing.kot.status, "preparing");
+  assert.ok(preparing.kot.preparing_at);
+  const ready = await service.updateKotStatus({ orgId, kotId: state.kot.id, status: "ready", req: req() });
+  assert.equal(ready.kot.status, "ready");
+  assert.ok(ready.kot.ready_at);
+  const served = await service.updateKotStatus({ orgId, kotId: state.kot.id, status: "served", req: req() });
+  assert.equal(served.kot.status, "served");
+  assert.ok(served.kot.served_at);
+  assert.equal(state.updates, 3);
+  assert.equal(state.audits, 3);
+  assert.ok(state.queries.some(query => query.sql === "BEGIN"));
+});
+
+test("Kitchen invalid transition returns a conflict and does not update the KOT", async () => {
+  const { state, pool } = kitchenFixture({ status: "new" });
+  await assert.rejects(
+    createRestaurantService({ pool }).updateKotStatus({
+      orgId, kotId: state.kot.id, status: "ready", req: req()
+    }),
+    error => error.code === "KOT_STATUS_TRANSITION_INVALID"
+  );
+  assert.equal(state.updates, 0);
+  assert.ok(state.queries.some(query => query.sql === "ROLLBACK"));
+});
+
+test("Kitchen repeating the current status is idempotent", async () => {
+  const { state, pool } = kitchenFixture({ status: "preparing" });
+  const result = await createRestaurantService({ pool }).updateKotStatus({
+    orgId, kotId: state.kot.id, status: "preparing", req: req()
+  });
+  assert.equal(result.idempotent, true);
+  assert.equal(result.kot.status, "preparing");
+  assert.equal(state.updates, 0);
+});
+
+test("Cancellation KOTs remain visible and can be served to dismiss them", async () => {
+  const { state, pool } = kitchenFixture({ status: "ready", kotType: "cancellation" });
+  const service = createRestaurantService({ pool });
+  const listed = await service.listKitchenKots(orgId);
+  assert.equal(listed.items[0].kind, "cancellation");
+  const served = await service.updateKotStatus({
+    orgId, kotId: state.kot.id, status: "served", req: req()
+  });
+  assert.equal(served.kot.kot_type, "cancellation");
+  assert.equal(served.kot.status, "served");
+  assert.ok(served.kot.served_at);
+});
+
+test("migration 0006 adds KOT status lifecycle and mirrors the database schema", async () => {
+  const migration = await fs.readFile(new URL("../migrations/0006_restaurant_kitchen_display.sql", import.meta.url), "utf8");
+  const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /add column if not exists status text not null default 'new'/i);
+  assert.match(migration, /restaurant_kots_status_check/);
+  assert.match(migration, /check \\(status in \\('new', 'preparing', 'ready', 'served'\\)\\)/i);
+  assert.match(migration, /add column if not exists preparing_at timestamptz/i);
+  assert.match(migration, /add column if not exists ready_at timestamptz/i);
+  assert.match(migration, /add column if not exists served_at timestamptz/i);
+  assert.ok(schema.includes(migration.trim()));
 });

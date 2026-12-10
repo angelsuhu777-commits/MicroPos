@@ -137,3 +137,18 @@ Continue from the Restaurant Phase 1A walkthrough with an organization in **Rest
 6. Try an amount greater than the balance to confirm the API rejects overpayment. A retried payment request with the same idempotency key must not create a second payment.
 
 The local seed stays in Retail mode by default. Change it to Restaurant mode through Settings before this walkthrough. The existing Retail Billing module and `POST /api/sales` remain the control path for Retail transactions.
+
+
+## 11. Restaurant Kitchen Display click-through
+
+Continue with the local owner after changing the organization to **Restaurant** mode.
+
+1. Open **Tables**, choose T1, open the order and add products from the existing menu.
+2. Select **Send KOT**. Open **Kitchen** from the Restaurant navigation. The ticket should appear in **New** with the table, KOT number and item quantities.
+3. Select **Start preparing**. The ticket moves to **Preparing** and receives its preparing timestamp.
+4. Select **Mark ready**. It moves to **Ready** and the T1 floor card shows **Ready to serve**.
+5. Select **Mark served** to dismiss it from the active kitchen queue. The ready badge disappears on the next floor refresh.
+6. Send another KOT, then cancel a sent quantity from the table order with a reason. Its cancellation KOT appears in Kitchen and follows the same New → Preparing → Ready → Served flow.
+7. Leave Kitchen open and verify it refreshes every five seconds. Switch to another browser tab and confirm polling pauses until Kitchen becomes visible again.
+
+Kitchen is restaurant-only. Staff can see Kitchen with the kitchen permission; Tables remains restricted to the tables permission. Owners can access both. Retail navigation remains unchanged.
