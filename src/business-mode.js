@@ -25,7 +25,8 @@ export const BUSINESS_MODE_MODULES = Object.freeze({
     "reports",
     "returns",
     "settings",
-    "tables"
+    "tables",
+    "kitchen"
   ])
 });
 
@@ -43,7 +44,12 @@ export function getVisibleModules({ businessMode, modules, role, permissions }) 
         : []
   );
 
-  return modules.filter((module) =>
-    modeModules.has(module.id) && permittedModules.has(module.id)
-  );
+  return modules.filter((module) => {
+    if (!modeModules.has(module.id)) return false;
+    if (permittedModules.has(module.id)) return true;
+    return module.id === "kitchen" &&
+      role !== "owner" &&
+      Array.isArray(permissions) &&
+      (permissions.includes("tables") || permissions.includes("kitchen"));
+  });
 }

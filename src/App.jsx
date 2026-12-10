@@ -38,7 +38,8 @@ function NavIcon({name}){
  returns:<><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></>,
  settings:<><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.9Z"/></>
  ,
- tables:<><path d="M3 5h18v4H3zM5 9v10M19 9v10M3 19h18M9 9v10M15 9v10"/></>
+ tables:<><path d="M3 5h18v4H3zM5 9v10M19 9v10M3 19h18M9 9v10M15 9v10"/></>,
+ kitchen:<><path d="M4 3v7a3 3 0 0 0 6 0V3M7 3v18M16 3v18M16 3c3 2 4 5 4 8h-4"/></>
  };
  return <svg {...common}>{paths[name]||paths.dashboard}</svg>;
 }
@@ -55,7 +56,8 @@ const modules=[
  {id:"reports",label:"Reports",icon:"reports"},
  {id:"returns",label:"Returns",icon:"returns"},
  {id:"settings",label:"Settings",icon:"settings"},
- {id:"tables",label:"Tables",icon:"tables"}
+ {id:"tables",label:"Tables",icon:"tables"},
+ {id:"kitchen",label:"Kitchen",icon:"kitchen"}
 ];
 
 function Dashboard({data,settings,onGo,apiMode,currentUser}){
@@ -511,6 +513,101 @@ function Returns({data,setData,settings,apiMode}){
  return <div className="page"><div className="page-head"><div><p className="eyebrow">RETURNS & REFUNDS</p><h2>Returns</h2><p>Choose a sold item from the invoice to return it and restore inventory.</p></div></div>{notice&&<div className="alert">{notice}</div>}<form className="card form-card" onSubmit={save}><h3>Process return</h3><div className="return-load-row"><Field label="Invoice number" value={invoice} onChange={e=>{setInvoice(e.target.value);setLoadedInvoice(null);setProduct("");}} placeholder="INV-000001"/><button type="button" className="secondary" onClick={loadInvoice} disabled={busy}>Load invoice</button></div>{loadedInvoice&&<div className="return-invoice-summary"><strong>{loadedInvoice.invoice.invoice_number||loadedInvoice.invoice.invoice||invoice}</strong><span>{loadedInvoice.items.length} invoice item(s)</span><span>{loadedInvoice.invoice.customer_name||"Walk-in customer"}</span></div>}<div className="form-grid"><Field label="Item"><select value={product} onChange={e=>setProduct(e.target.value)} disabled={!loadedInvoice||!availableItems.length}><option value="">{loadedInvoice?(availableItems.length?"Select item":"No returnable items"):"Load invoice first"}</option>{availableItems.map(x=><option key={x.id} value={x.id}>{x.product_name||x.description||x.name} · {Number(x.quantity??x.qty)-Number(x.returned_quantity||0)} available</option>)}</select></Field><Field label="Quantity" type="number" min="1" max={selectedItem?Number(selectedItem.quantity??selectedItem.qty)-Number(selectedItem.returned_quantity||0):undefined} value={qty} onChange={e=>setQty(e.target.value)}/><Field label="Refund method"><select value={method} onChange={e=>setMethod(e.target.value)}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option><option value="other">Other</option></select></Field><Field label="Reason" value={reason} onChange={e=>setReason(e.target.value)} placeholder="Customer return"/></div><button className="primary" disabled={busy||!loadedInvoice}>{busy?"Processing…":"Complete return"}</button></form><section className="card"><div className="section-title"><h3>Return history</h3><button className="secondary" onClick={()=>downloadCSV(data.returns,"returns.csv")}>Export CSV</button></div>{data.returns.length?<div className="table-wrap"><table><thead><tr><th>Return</th><th>Invoice</th><th>Item</th><th>Qty</th><th>Refund</th><th>Date</th></tr></thead><tbody>{data.returns.slice().reverse().map(r=><tr key={r.id}><td>{r.number||r.return_number}</td><td>{r.invoice||r.invoice_number}</td><td>{r.product_name||r.item_name}</td><td>{r.quantity}</td><td>{money(r.amount||r.total,settings.currency_code)}</td><td>{new Date(r.created_at).toLocaleDateString()}</td></tr>)}</tbody></table></div>:<Empty title="No returns" text="Completed returns will appear here."/>}</section></div>
 }
 
+function KitchenDisplay({apiMode}) {
+ const [kots,setKots]=useState([]);
+ const [loading,setLoading]=useState(true);
+ const [notice,setNotice]=useState("");
+ const [busyId,setBusyId]=useState("");
+ const [refreshing,setRefreshing]=useState(false);
+
+ useEffect(()=>{
+  if(!apiMode){setLoading(false);setNotice("Connect the business API to load live kitchen tickets.");return;}
+  let cancelled=false;
+  let timer=null;
+  let inFlight=false;
+  const poll=async()=>{
+   if(cancelled||document.visibilityState==="hidden"||inFlight)return;
+   inFlight=true;
+   setRefreshing(true);
+   try{
+    const result=await api.restaurantKitchenKots();
+    if(!cancelled){setKots(result.items||[]);setNotice("");}
+   }catch(error){
+    if(!cancelled)setNotice(error.message||"Unable to refresh kitchen tickets.");
+   }finally{
+    inFlight=false;
+    if(!cancelled){setLoading(false);setRefreshing(false);}
+   }
+  };
+  const start=()=>{
+   if(document.visibilityState!=="visible"||timer!==null)return;
+   poll();
+   timer=window.setInterval(poll,5000);
+  };
+  const onVisibilityChange=()=>{
+   if(document.visibilityState==="hidden"){
+    if(timer!==null)window.clearInterval(timer);
+    timer=null;
+   }else{
+    start();
+   }
+  };
+  start();
+  document.addEventListener("visibilitychange",onVisibilityChange);
+  return ()=>{
+   cancelled=true;
+   if(timer!==null)window.clearInterval(timer);
+   document.removeEventListener("visibilitychange",onVisibilityChange);
+  };
+ },[apiMode]);
+
+ const moveKot=async(kot,status)=>{
+  setBusyId(kot.id);
+  setNotice("");
+  try{
+   await api.updateRestaurantKotStatus(kot.id,status);
+   const result=await api.restaurantKitchenKots();
+   setKots(result.items||[]);
+  }catch(error){
+   setNotice(error.message||"Unable to update kitchen ticket.");
+  }finally{
+   setBusyId("");
+  }
+ };
+ const columns=[
+  {status:"new",label:"New",next:"preparing",action:"Start preparing"},
+  {status:"preparing",label:"Preparing",next:"ready",action:"Mark ready"},
+  {status:"ready",label:"Ready",next:"served",action:"Mark served"}
+ ];
+ return <div className="page kitchen-page">
+  <div className="page-head">
+   <div><p className="eyebrow">RESTAURANT OPERATIONS</p><h2>Kitchen display</h2><p>Live KOT queue for the active store. Tickets refresh every five seconds.</p></div>
+   <div className="head-actions"><span className="kitchen-live-indicator"><i/>{refreshing?"Refreshing":"Live · 5s"}</span><button className="secondary" type="button" onClick={()=>api.restaurantKitchenKots().then(r=>setKots(r.items||[])).catch(e=>setNotice(e.message))}>Refresh now</button></div>
+  </div>
+  {notice&&<div className="alert error" role="alert">{notice}</div>}
+  {!apiMode?<Empty title="Live kitchen unavailable" text="Connect to the restaurant API to view kitchen tickets."/>:
+   loading?<div className="card"><Empty title="Loading kitchen tickets" text="Checking the active store queue…"/></div>:
+   <div className="kitchen-columns">{columns.map(column=>{
+    const tickets=kots.filter(kot=>kot.status===column.status);
+    return <section className={"kitchen-column kitchen-column-"+column.status} key={column.status}>
+     <header className="kitchen-column-head"><div><h3>{column.label}</h3><small>{tickets.length} ticket(s)</small></div><span>{tickets.length}</span></header>
+     {tickets.length? tickets.map(kot=>{
+      const created= new Date(kot.created_at).getTime();
+      const minutes=Number.isFinite(created)?Math.max(0,Math.floor((Date.now()-created)/60000)):0;
+      const items=Array.isArray(kot.items)?kot.items:[];
+      return <article className={"kitchen-ticket"+(minutes>15?" overdue":"")} key={kot.id}>
+       <div className="kitchen-ticket-head"><div><strong>{kot.table_number||"Table"}</strong><small>{kot.area||"Main"} · KOT {String(kot.kot_number).padStart(3,"0")}</small></div><span className={"kitchen-age"+(minutes>15?" overdue":"")}>{minutes} min</span></div>
+       <span className={"kitchen-kind"+(kot.kind==="cancellation"?" cancellation":"")}>{kot.kind==="cancellation"?"Cancellation":"Items"}</span>
+       <ul>{items.map((item,index)=><li key={item.order_item_id||item.product_id||index}><span>{item.name||item.product_name||"Item"}</span><strong>× {item.quantity}</strong>{item.note&&<small>{item.note}</small>}</li>)}</ul>
+       <button className={column.status==="ready"?"primary":"secondary"} type="button" disabled={busyId===kot.id} onClick={()=>moveKot(kot,column.next)}>{busyId===kot.id?"Updating…":column.action}</button>
+      </article>;
+     }):<div className="kitchen-empty">No {column.label.toLowerCase()} tickets</div>}
+    </section>;
+   })}</div>}
+  <p className="kitchen-footer">Polling automatically pauses while this browser tab is hidden.</p>
+ </div>;
+}
+
 function Settings({data,setData,settings,setSettings,apiMode,onLogout,currentUser,teamRefresh,onBusinessModeChanged}){
  const [form,setForm]=useState(settings),[savedForm,setSavedForm]=useState(settings),[notice,setNotice]=useState(""),[users,setUsers]=useState([]),[importType,setImportType]=useState("products"),[importRows,setImportRows]=useState([]),[importName,setImportName]=useState(""),[importResult,setImportResult]=useState(null);
  const [businessModeDialogOpen,setBusinessModeDialogOpen]=useState(false),[pendingBusinessMode,setPendingBusinessMode]=useState(normalizeBusinessMode(currentUser?.business_mode??settings.business_mode)),[businessModeBusy,setBusinessModeBusy]=useState(false);
@@ -600,7 +697,7 @@ function Tables({products,customers,settings,apiMode,currentUser}){
   <div className="page-head"><div><p className="eyebrow">RESTAURANT SERVICE</p><h2>{table?.table_number||"Tables"}</h2><p>{table?"Table order and kitchen tickets.":"Select a table to start or reopen its session."}</p></div><div className="head-actions">{table&&<button className="secondary" onClick={()=>{setTable(null);setOrder(null);setItems([]);setKots([]);setTicket(null);setInvoicePreview(null);}}>← Floor</button>}{owner&&!table&&<button className="primary" onClick={()=>{setEditId(null);setForm({table_number:"",capacity:2,area:"Main",sort_order:tables.length+1});setShowForm(true);}}>+ Add table</button>}</div></div>
   {notice&&<div className="alert" role="status">{notice}</div>}
   {showForm&&owner&&<form className="card form-card" onSubmit={saveTable}><h3>{editId?"Edit table":"Create table"}</h3><div className="form-grid"><Field label="Table number"><input required maxLength="40" value={form.table_number} onChange={e=>setForm({...form,table_number:e.target.value})}/></Field><Field label="Capacity"><input type="number" min="1" max="100" value={form.capacity} onChange={e=>setForm({...form,capacity:e.target.value})}/></Field><Field label="Area"><input value={form.area} onChange={e=>setForm({...form,area:e.target.value})}/></Field><Field label="Floor order"><input type="number" value={form.sort_order} onChange={e=>setForm({...form,sort_order:e.target.value})}/></Field></div><div className="modal-form-actions"><button type="button" className="secondary" onClick={()=>setShowForm(false)}>Cancel</button><button className="primary" disabled={busy}>Save table</button></div></form>}
-  {!table?<section className="card"><div className="restaurant-toolbar"><div><h3>Floor plan</h3><small>{tables.length} active table(s) · Amber means an active order</small></div><button type="button" className="secondary" onClick={()=>loadTables().catch(e=>setNotice(e.message))}>Refresh</button></div>{tables.length?<div className="restaurant-floor">{tables.map(t=><div className="restaurant-table-card" key={t.id}><button className="restaurant-table-select" type="button" onClick={()=>choose(t)}><strong>{t.table_number}</strong><small>{t.area||"Main"} · {t.capacity} seats</small><span className={"restaurant-status"+(t.active_order_id?" busy":"")}>{t.active_order_id?t.active_order_status:"Available"}</span>{t.active_order_status==="billed"&&<small>Balance: {money(t.active_invoice_balance||0,currency)}</small>}</button>{owner&&<div className="restaurant-table-actions"><button type="button" onClick={()=>editTable(t)}>Edit</button><button type="button" disabled={busy} onClick={()=>archiveTable(t)}>Archive</button></div>}</div>)}</div>:<Empty title="No active tables" text="Use Add table to create your floor."/>}</section>:<div className="restaurant-order-layout">
+  {!table?<section className="card"><div className="restaurant-toolbar"><div><h3>Floor plan</h3><small>{tables.length} active table(s) · Amber means an active order</small></div><button type="button" className="secondary" onClick={()=>loadTables().catch(e=>setNotice(e.message))}>Refresh</button></div>{tables.length?<div className="restaurant-floor">{tables.map(t=><div className="restaurant-table-card" key={t.id}><button className="restaurant-table-select" type="button" onClick={()=>choose(t)}><strong>{t.table_number}</strong><small>{t.area||"Main"} · {t.capacity} seats</small><span className={"restaurant-status"+(t.active_order_id?" busy":"")}>{t.active_order_id?t.active_order_status:"Available"}</span>{t.ready_kot&&<span className="restaurant-ready-badge">Ready to serve</span>}{t.active_order_status==="billed"&&<small>Balance: {money(t.active_invoice_balance||0,currency)}</small>}</button>{owner&&<div className="restaurant-table-actions"><button type="button" onClick={()=>editTable(t)}>Edit</button><button type="button" disabled={busy} onClick={()=>archiveTable(t)}>Archive</button></div>}</div>)}</div>:<Empty title="No active tables" text="Use Add table to create your floor."/>}</section>:<div className="restaurant-order-layout">
    <div className="restaurant-order-main"><section className="card"><div className="restaurant-toolbar"><div><h3>{table.table_number} · {order?"Current order":"No active order"}</h3><small>{table.area||"Main"} · {order?.customer_name||"Walk-in customer"} · {order?.status||"Not opened"}</small></div>{!order&&<div className="restaurant-open-actions"><select aria-label="Optional customer" value={customerId} onChange={e=>setCustomerId(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select><button type="button" className="primary" disabled={busy} onClick={openOrder}>Open table</button></div>}</div>
     {!order?<Empty title="Table is available" text="Open this table to start a walk-in or customer order."/>:<><div className="restaurant-item-list">{items.map(i=>{const unsent=Math.max(0,Number(i.quantity)-Number(i.sent_quantity)),cancellable=Math.max(0,Number(i.sent_quantity)-Number(i.cancelled_quantity));return <div className="restaurant-item" key={i.id}><div><strong>{i.product_name_snapshot}</strong><small>{money(i.unit_price_snapshot,currency)} each · qty {i.quantity} · sent {i.sent_quantity} · unsent {unsent} · cancelled {i.cancelled_quantity}</small>{i.note&&<small>{i.note}</small>}</div><div className="restaurant-item-actions">{order.status==="open"&&unsent>0&&<button type="button" disabled={busy} onClick={()=>editItem(i)}>Edit qty</button>}{order.status==="open"&&Number(i.sent_quantity)===0&&Number(i.cancelled_quantity)===0&&<button type="button" disabled={busy} onClick={()=>removeItem(i)}>Remove</button>}{order.status==="open"&&cancellable>0&&<button type="button" disabled={busy} onClick={()=>cancelItem(i)}>Cancel sent</button>}</div></div>;})}{!items.length&&<Empty title="No items yet" text="Choose a product from the menu."/>}</div>{order.status==="open"?<><div className="restaurant-toolbar"><strong>{money(items.reduce((sum,i)=>sum+Number(i.unit_price_snapshot)*Number(i.quantity),0),currency)}</strong><div className="restaurant-billing-actions"><button type="button" className="secondary" disabled={busy||unsentTotal>0||!items.length} onClick={billOrder}>Bill</button><button type="button" className="primary" disabled={busy||unsentTotal===0} onClick={sendKot}>Send KOT</button></div></div>{unsentTotal>0&&<small>Send all unsent quantities to the kitchen before billing.</small>}</>:<><div className="restaurant-toolbar"><div><strong>Invoice {order.invoice_number||order.invoice_id}</strong><small>Total {money(order.invoice_grand_total||0,currency)} · Paid {money(order.invoice_paid_total||0,currency)} · Balance {money(invoiceBalance,currency)}</small></div><button type="button" className="secondary" disabled={busy} onClick={viewInvoice}>View invoice</button></div><form className="restaurant-payment-form" onSubmit={recordPayment}><div className="section-title"><div><h3>Record payment</h3><small>Partial payments keep the table occupied. Full settlement releases it.</small></div></div><div className="form-grid"><Field label="Payment amount"><input required type="number" min="0.0001" step="0.0001" max={invoiceBalance} value={paymentAmount} onChange={e=>setPaymentAmount(e.target.value)}/></Field><Field label="Payment method"><select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option><option value="other">Other</option></select></Field><Field label="Reference (optional)"><input maxLength="200" value={paymentReference} onChange={e=>setPaymentReference(e.target.value)} placeholder="Transaction reference"/></Field></div><div className="restaurant-payment-actions"><button type="button" className="secondary" onClick={()=>setPaymentAmount(invoiceBalance.toFixed(2))}>Use full balance</button><button type="submit" className="primary" disabled={busy||invoiceBalance<=0}>{busy?"Recording…":"Record payment"}</button></div></form></>}</>}
    </section><section className="card"><div className="section-title"><div><h3>Kitchen tickets</h3><small>Sequential per table session.</small></div></div>{kots.length?kots.map(k=><div className="list-row" key={k.id}><div><strong>{k.snapshot?.kot_number||String(k.kot_number).padStart(3,"0")} · {k.kot_type==="cancellation"?"Cancellation":"Items"}</strong><small>{new Date(k.created_at).toLocaleString()}</small></div><button type="button" className="secondary" onClick={()=>viewKot(k)}>View / Print</button></div>):<Empty title="No KOTs sent" text="Send unsent quantities to create a ticket."/>}</section></div>
@@ -802,6 +899,6 @@ export default function App(){
   setData(current=>({...current,settings:{...current.settings,...refreshedSettings}}));
   return refreshedUser;
  };
- const content=safeActive==="dashboard"?<Dashboard data={data} settings={settings} onGo={go} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="tables"?<Tables products={data.products} customers={data.customers} settings={settings} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="billing"?<Billing data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="products"?<Products data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="inventory"?<Inventory data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="purchases"?<Purchases data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="customers"?<People kind="Customers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="suppliers"?<People kind="Suppliers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="reports"?<Reports data={data} settings={settings} apiMode={apiMode}/>:safeActive==="returns"?<Returns data={data} setData={setData} settings={settings} apiMode={apiMode}/>:<Settings data={data} setData={setData} settings={settings} setSettings={setSettings} apiMode={apiMode} onLogout={logout} currentUser={currentUser} teamRefresh={teamRefresh} onBusinessModeChanged={refreshBusinessModeContext}/>;
+ const content=safeActive==="dashboard"?<Dashboard data={data} settings={settings} onGo={go} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="kitchen"?<KitchenDisplay apiMode={apiMode}/>:safeActive==="tables"?<Tables products={data.products} customers={data.customers} settings={settings} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="billing"?<Billing data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="products"?<Products data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="inventory"?<Inventory data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="purchases"?<Purchases data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="customers"?<People kind="Customers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="suppliers"?<People kind="Suppliers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="reports"?<Reports data={data} settings={settings} apiMode={apiMode}/>:safeActive==="returns"?<Returns data={data} setData={setData} settings={settings} apiMode={apiMode}/>:<Settings data={data} setData={setData} settings={settings} setSettings={setSettings} apiMode={apiMode} onLogout={logout} currentUser={currentUser} teamRefresh={teamRefresh} onBusinessModeChanged={refreshBusinessModeContext}/>;
  return <div className="app">{globalToast&&<div className={"global-toast "+globalToast.type} role="status" aria-live="polite"><span className="global-toast-icon" aria-hidden="true">{globalToast.type==="error"?"!":"✓"}</span><span>{globalToast.message}</span><button type="button" aria-label="Dismiss notification" onClick={()=>setGlobalToast(null)}>×</button></div>}<header className="topbar"><div className="brand" onClick={()=>go("dashboard")}><div className="logo"><span className="brand-mark">P</span></div><div><strong>Puravigal <em>POS</em></strong><span>Micro POS · Professional quality</span></div></div><div className="top-actions"><div className="account-area"><button className={"user-chip"+(accountOpen?" account-open":"")} onClick={()=>setAccountOpen(v=>!v)} aria-expanded={accountOpen}><span className="user-avatar">{String(currentUser.display_name||currentUser.email||"O").trim().charAt(0).toUpperCase()}</span><span className="user-identity"><b>{currentUser.display_name||"Owner"}</b><small>{currentUser.role==="owner"?"Super Admin":"Normal User"}</small></span><span className="account-chevron">⌄</span></button>{accountOpen&&<><button className="account-dismiss" aria-label="Close account menu" onClick={()=>setAccountOpen(false)}></button><div className="account-menu"><div className="account-menu-profile"><strong>{currentUser.display_name||"Owner"}</strong><small>{currentUser.email||""}</small></div>{isSuperAdmin&&<button onClick={()=>{addUserIntent.current=true;setAddUserOpen(true);setAccountOpen(false);}}><NavIcon name="customers"/>Add user</button>}{isSuperAdmin&&<button onClick={()=>go("settings")}><NavIcon name="settings"/>Account & business settings</button>}<button className="account-signout" onClick={logout}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>Sign out</button></div></>}</div></div></header><main><div className="mobile-head"><p className="eyebrow">PURAVIGAL POS</p><h1>{modules.find(x=>x.id===safeActive)?.label}</h1></div><section className="workspace-shell"><aside className="sidebar"><div className="side-title">Workspace</div>{visibleModules.map(m=><button key={m.id} className={safeActive===m.id?"side-item selected":"side-item"} onClick={()=>go(m.id)}><span className="side-icon"><NavIcon name={m.icon}/></span>{m.label}</button>)}</aside><div className="content">{content}</div></section></main><nav className="bottom-nav">{visibleModules.slice(0,5).map(m=><button key={m.id} className={safeActive===m.id?"selected":""} onClick={()=>go(m.id)}><span className="side-icon"><NavIcon name={m.icon}/></span><small>{m.label}</small></button>)}</nav>{authReady&&isSuperAdmin&&addUserIntent.current&&addUserOpen&&<AddUserModal onClose={()=>{addUserIntent.current=false;setAddUserOpen(false);}} onCreated={()=>{addUserIntent.current=false;setAddUserOpen(false);setTeamRefresh(v=>v+1);}}/>}{authReady&&isSuperAdmin&&upgradeOpen&&<RazorpayUpgrade user={currentUser} onClose={()=>setUpgradeOpen(false)}/>}</div>
 }
