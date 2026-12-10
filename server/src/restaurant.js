@@ -43,6 +43,9 @@ const billOrderSchema = z.object({
   version: z.coerce.number().int().positive(),
   idempotency_key: z.string().trim().min(8).max(200)
 });
+const kotStatusSchema = z.object({
+  status: z.enum(["preparing", "ready", "served"])
+});
 const orderPaymentSchema = z.object({
   version: z.coerce.number().int().positive(),
   amount: z.union([
@@ -194,7 +197,7 @@ async function loadOrder(pool, orgId, orderId) {
   return { order: orderResult.rows[0], items: items.rows, kots: kots.rows };
 }
 
-export function createRestaurantAccessMiddleware({ pool, fail }) {
+export function createRestaurantAccessMiddleware({ pool, fail, requiredPermissions = ["tables"] }) {
   return async function restaurantAccess(req, res, next) {
     if (!pool) return fail(res, 503, "DATABASE_NOT_CONFIGURED", "Database is not configured.");
     try {
@@ -208,9 +211,12 @@ export function createRestaurantAccessMiddleware({ pool, fail }) {
           "Tables are available only when this organization is in Restaurant mode.");
       }
       if (req.user.role !== "owner" &&
-          !(Array.isArray(req.user.permissions) && req.user.permissions.includes("tables"))) {
+          !(Array.isArray(req.user.permissions) &&
+            requiredPermissions.some((permission) => req.user.permissions.includes(permission)))) {
         return fail(res, 403, "FORBIDDEN",
-          "Your account needs the Tables permission to access restaurant tables.");
+          requiredPermissions.includes("kitchen")
+            ? "Your account needs the Tables or Kitchen permission to access restaurant kitchen tickets."
+            : "Your account needs the Tables permission to access restaurant tables.");
       }
       return next();
     } catch (error) {
@@ -226,6 +232,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       const result = await pool.query(
         `select t.*,o.id active_order_id,o.status active_order_status,
           coalesce((select count(*) from restaurant_order_items oi where oi.organization_id=t.organization_id and oi.order_id=o.id),0)::int item_count,
+          exists(select 1 from restaurant_kots rk where rk.organization_id=t.organization_id and rk.table_id=t.id and rk.status='ready') ready_kot,
           i.id active_invoice_id,coalesce(i.grand_total-greatest(i.paid_total,
             coalesce((select sum(p.amount) from payments p where p.organization_id=o.organization_id and p.invoice_id=i.id and p.status='paid'),0)+
             coalesce((select sum(cp.amount) from customer_payments cp where cp.organization_id=o.organization_id and cp.invoice_id=i.id),0))-
@@ -802,6 +809,65 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       return { invoice, items: items.rows, payments: payments.rows };
     },
 
+    async listKitchenKots(orgId) {
+      const result = await pool.query(
+        `select k.id,k.organization_id,k.order_id,k.table_id,k.kot_number,k.kot_type,k.kot_type kind,
+          k.status,k.snapshot,coalesce(k.snapshot->'items','[]'::jsonb) items,
+          t.table_number,t.area,k.created_at,k.preparing_at,k.ready_at,k.served_at
+        from restaurant_kots k
+        join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
+        join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
+        where k.organization_id=$1
+          and o.store_id=(
+            select s.id from stores s
+            where s.organization_id=k.organization_id and s.is_active=true
+            order by s.created_at,s.id limit 1
+          )
+          and k.status in ('new','preparing','ready')
+        order by k.created_at asc,k.kot_number asc`,
+        [orgId]
+      );
+      return { items: result.rows };
+    },
+
+    async updateKotStatus({ orgId, kotId, status, req }) {
+      return inTransaction(pool, orgId, async (client) => {
+        const result = await client.query(
+          `select * from restaurant_kots
+          where organization_id=$1 and id=$2
+          for update`,
+          [orgId, kotId]
+        );
+        if (!result.rowCount) throw operationError("KOT_NOT_FOUND", "Kitchen ticket not found.");
+        const kot = result.rows[0];
+        if (kot.status === status) return { kot, idempotent: true };
+        const allowedNext = {
+          new: "preparing",
+          preparing: "ready",
+          ready: "served"
+        };
+        if (allowedNext[kot.status] !== status) {
+          throw operationError(
+            "KOT_STATUS_TRANSITION_INVALID",
+            "Kitchen tickets must move from New to Preparing to Ready to Served."
+          );
+        }
+        const updated = await client.query(
+          `update restaurant_kots
+          set status=$3,
+              preparing_at=case when $3='preparing' then coalesce(preparing_at,now()) else preparing_at end,
+              ready_at=case when $3='ready' then coalesce(ready_at,now()) else ready_at end,
+              served_at=case when $3='served' then coalesce(served_at,now()) else served_at end,
+              version=version+1
+          where organization_id=$1 and id=$2
+          returning *`,
+          [orgId, kotId, status]
+        );
+        await audit(client, req, "update", "restaurant_kot", kotId, kot, updated.rows[0]);
+        return { kot: updated.rows[0], idempotent: false };
+      });
+    },
+
     async printableKot({ orgId, kotId }) {
       const result = await pool.query(
         "select k.*,t.table_number,t.area,o.status order_status,o.created_at order_created_at " +
@@ -829,6 +895,7 @@ function sendOperationError(res, error, fail) {
     ORDER_NOT_FOUND: 404,
     ORDER_ITEM_NOT_FOUND: 404,
     KOT_NOT_FOUND: 404,
+    KOT_STATUS_TRANSITION_INVALID: 409,
     SENT_ITEM_QUANTITY_LOCKED: 409,
     SENT_ITEM_CANNOT_BE_REMOVED: 409,
     TABLE_HAS_ACTIVE_ORDER: 409,
@@ -882,7 +949,12 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   const router = express.Router();
   const service = createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema });
   router.use(auth);
-  router.use(createRestaurantAccessMiddleware({ pool, fail }));
+  router.use((req, res, next) => {
+    const requiredPermissions = req.path.startsWith("/kitchen/")
+      ? ["tables", "kitchen"]
+      : ["tables"];
+    return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
+  });
 
   function ownerOnly(req, res, next) {
     if (req.user.role !== "owner") {
@@ -964,6 +1036,14 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   }, true));
   router.get("/orders/:orderId/invoice", endpoint((req) =>
     service.orderInvoice({ orgId: req.user.orgId, orderId: req.params.orderId })));
+  router.get("/kitchen/kots", endpoint((req) =>
+    service.listKitchenKots(req.user.orgId)));
+  router.patch("/kitchen/kots/:id/status", endpoint((req) => {
+    const body = parseBody(kotStatusSchema, req);
+    return service.updateKotStatus({
+      orgId: req.user.orgId, kotId: req.params.id, status: body.status, req
+    });
+  }));
   router.get("/kots/:kotId/printable", endpoint((req) =>
     service.printableKot({ orgId: req.user.orgId, kotId: req.params.kotId })));
 
