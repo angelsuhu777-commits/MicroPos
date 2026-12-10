@@ -820,7 +820,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           k.status,k.snapshot,coalesce(k.snapshot->'items','[]'::jsonb) items,
           t.table_number,t.area,k.created_at,k.preparing_at,k.ready_at,k.served_at
         from restaurant_kots k
-        join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
+        join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id and t.is_active=true
         join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
         where k.organization_id=$1
           and o.store_id=(
@@ -838,9 +838,18 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
     async updateKotStatus({ orgId, kotId, status, req }) {
       return inTransaction(pool, orgId, async (client) => {
         const result = await client.query(
-          `select * from restaurant_kots
-          where organization_id=$1 and id=$2
-          for update`,
+          `select k.*
+          from restaurant_kots k
+          join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
+          join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
+          where k.organization_id=$1 and k.id=$2
+            and t.is_active=true
+            and o.store_id=(
+              select s.id from stores s
+              where s.organization_id=k.organization_id and s.is_active=true
+              order by s.created_at,s.id limit 1
+            )
+          for update of k`,
           [orgId, kotId]
         );
         if (!result.rowCount) throw operationError("KOT_NOT_FOUND", "Kitchen ticket not found.");

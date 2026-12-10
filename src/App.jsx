@@ -597,7 +597,7 @@ function KitchenDisplay({apiMode}) {
       const items=Array.isArray(kot.items)?kot.items:[];
       return <article className={"kitchen-ticket"+(minutes>15?" overdue":"")} key={kot.id}>
        <div className="kitchen-ticket-head"><div><strong>{kot.table_number||"Table"}</strong><small>{kot.area||"Main"} · KOT {String(kot.kot_number).padStart(3,"0")}</small></div><span className={"kitchen-age"+(minutes>15?" overdue":"")}>{minutes} min</span></div>
-       {kot.kind==="cancellation"&&<span className="kitchen-kind cancellation">Cancellation</span>}
+       <span className={"kitchen-kind"+(kot.kind==="cancellation"?" cancellation":"")}>{kot.kind==="cancellation"?"Cancellation":"Items"}</span>
        <ul>{items.map((item,index)=><li key={item.order_item_id||item.product_id||index}><span>{item.name||item.product_name||"Item"}</span><strong>× {item.quantity}</strong>{item.note&&<small>{item.note}</small>}</li>)}</ul>
        <button className={column.status==="ready"?"primary":"secondary"} type="button" disabled={busyId===kot.id} onClick={()=>moveKot(kot,column.next)}>{busyId===kot.id?"Updating…":column.action}</button>
       </article>;
