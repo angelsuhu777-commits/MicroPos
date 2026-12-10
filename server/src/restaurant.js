@@ -512,7 +512,17 @@ function sendOperationError(res, error, fail) {
   const code = error.code || "RESTAURANT_OPERATION_FAILED";
   const message = error.message || "Restaurant operation failed.";
   if (error.code === "23505") {
-    return fail(res, 409, "DUPLICATE_TABLE", "A table with that number already exists in this store.");
+    const constraint = String(error.constraint || "");
+    if (constraint === "ux_restaurant_orders_active_table") {
+      return fail(res, 409, "TABLE_HAS_ACTIVE_ORDER", "This table already has an open or billed order.");
+    }
+    if (constraint.includes("idempotency")) {
+      return fail(res, 409, "IDEMPOTENCY_CONFLICT", "This idempotency key has already been used for a different request.");
+    }
+    if (constraint.includes("table_number")) {
+      return fail(res, 409, "DUPLICATE_TABLE", "A table with that number already exists in this store.");
+    }
+    return fail(res, 409, "RESTAURANT_CONFLICT", "The restaurant change conflicts with an existing record.");
   }
   if (error.code === "23503") {
     return fail(res, 409, "INVALID_RESTAURANT_REFERENCE", "A referenced record is not available in this organization.");

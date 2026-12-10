@@ -109,3 +109,17 @@ docker compose down --volumes permanently deletes the local PostgreSQL volume an
 server/src/server.js currently calls app.listen(port) without a host setting. The harness leaves server code unchanged; keep API port 4000 unforwarded and let the local Vite proxy reach it over loopback.
 
 Docker Compose and SQL were not executed while preparing this change. PostgreSQL 16 startup, schema/migration execution, seed constraints, API /api/me, refresh after 15 minutes, and Codespaces proxy behavior still require an actual Codespace run.
+
+
+## 9. Restaurant Phase 1A click-through
+
+The local seed creates T1, T2, T3 and Family-1 but deliberately keeps the organization in **Retail** mode.
+
+1. Sign in as the seeded local owner and open **Settings**.
+2. Change Business Mode to **Restaurant** and save. The workspace should reload with the Restaurant-only **Tables** module visible.
+3. Open **Tables** and select T1 to start or reopen its active session.
+4. Add an existing Demo product, edit its unsent quantity, and remove an unsent line. Return to the floor and reopen the same table to confirm its order remains active.
+5. Select **Send KOT**. The first ticket is numbered 001. Add another product and send again to see 002. Select a sent item, enter a cancellation reason, and print its cancellation KOT.
+6. Use **View / Print** to open a saved ticket and print using a configured 58mm or 80mm receipt printer.
+
+Restaurant-to-Retail switching is blocked while an order is open or billed. Phase 1A does not include billing or table-session closing; orders created during this walkthrough cannot yet be closed until the follow-up billing phase.

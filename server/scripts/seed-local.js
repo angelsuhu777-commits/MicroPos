@@ -69,6 +69,11 @@ async function main() {
         [org, user, JSON.stringify(PERMISSIONS)]
       );
       await client.query("INSERT INTO stores(id,organization_id,name,code) VALUES($1,$2,'Main Test Store','MAIN')", [store, org]);
+      await client.query(
+        "INSERT INTO restaurant_tables(organization_id,store_id,table_number,capacity,area,sort_order,created_by) VALUES " +
+        "($1,$2,'T1',2,'Main',1,$3),($1,$2,'T2',2,'Main',2,$3),($1,$2,'T3',4,'Main',3,$3),($1,$2,'Family-1',8,'Family',4,$3)",
+        [org, store, user]
+      );
       await client.query("INSERT INTO business_settings(organization_id,invoice_prefix,invoice_next) VALUES($1,'INV-LOCAL',2)", [org]);
       await client.query(
         "INSERT INTO tax_profiles(id,organization_id,name,country_code,rate,components,is_zero_rated,is_exempt) VALUES($1,$2,'Local Test - No Tax','IN',0,'[]'::jsonb,false,false)",
