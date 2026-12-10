@@ -135,7 +135,7 @@ test("addItem snapshots product name and price at add time", async () => {
 });
 
 test("updateItem edits total quantity and removeItem deletes only unsent items", async () => {
-  const before = { id: itemId, quantity: "4", sent_quantity: "2", cancelled_quantity: "0", note: null };
+  const before = { id: itemId, quantity: "4", sent_quantity: "0", cancelled_quantity: "0", note: null };
   const after = { ...before, quantity: 3, version: 2 };
   const statements = [];
   const client = {
