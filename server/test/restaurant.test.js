@@ -521,3 +521,30 @@ test("restaurant migration 0005 adds an org-scoped partial payment idempotency i
   assert.match(sql, /on payments\(organization_id,idempotency_key\)/i);
   assert.match(sql, /where idempotency_key is not null/i);
 });
+
+
+test("a zero-total invoice is immediately closed and frees the table", async () => {
+  const { state, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Complimentary item",
+      quantity: 1, sent_quantity: 1, cancelled_quantity: 0, unit_price_snapshot: "0.0000"
+    }]
+  });
+  const invoice = {
+    id: invoiceId, invoice_number: "INV-ZERO", status: "paid",
+    currency_code: "INR", subtotal: "0.0000", discount_total: "0.0000",
+    tax_total: "0.0000", grand_total: "0.0000", paid_total: "0.0000",
+    tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
+  };
+  const result = await createRestaurantService({
+    pool,
+    executeSale: async () => { state.invoice = invoice; return { invoice, idempotent: false }; },
+    saleHelpers: {},
+    ensureSaleSchema: async () => {}
+  }).billOrder({
+    orgId, orderId, body: { version: 3, idempotency_key: "zero-total-bill-key" }, req: req()
+  });
+  assert.equal(result.invoice.status, "paid");
+  assert.equal(result.order.status, "closed");
+  assert.ok(result.order.closed_at);
+});

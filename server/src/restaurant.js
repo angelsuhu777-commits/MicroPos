@@ -616,9 +616,12 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
+        // Zero-total invoices are already fully settled by the shared sale transaction.
+        const settledAtCreation = decimalToUnits(invoice.paid_total) >= decimalToUnits(invoice.grand_total);
         const updated = await client.query(
-          "update restaurant_orders set invoice_id=$3,billed_at=now(),status='billed'," +
-          "version=version+1,updated_at=now() where organization_id=$1 and id=$2 and version=$4 returning *",
+          settledAtCreation
+            ? "update restaurant_orders set invoice_id=$3,billed_at=now(),status='closed',closed_at=now(),version=version+1,updated_at=now() where organization_id=$1 and id=$2 and version=$4 returning *"
+            : "update restaurant_orders set invoice_id=$3,billed_at=now(),status='billed',version=version+1,updated_at=now() where organization_id=$1 and id=$2 and version=$4 returning *",
           [orgId, orderId, invoice.id, body.version]
         );
         if (!updated.rowCount) {
