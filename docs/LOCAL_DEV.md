@@ -122,4 +122,18 @@ The local seed creates T1, T2, T3 and Family-1 but deliberately keeps the organi
 5. Select **Send KOT**. The first ticket is numbered 001. Add another product and send again to see 002. Select a sent item, enter a cancellation reason, and print its cancellation KOT.
 6. Use **View / Print** to open a saved ticket and print using a configured 58mm or 80mm receipt printer.
 
-Restaurant-to-Retail switching is blocked while an order is open or billed. Phase 1A does not include billing or table-session closing; orders created during this walkthrough cannot yet be closed until the follow-up billing phase.
+Restaurant-to-Retail switching is blocked while an order is open or billed. Complete the Phase 1B bill and full-payment steps in section 10 to close the order and release the table.
+
+
+## 10. Restaurant Phase 1B billing and payment click-through
+
+Continue from the Restaurant Phase 1A walkthrough with an organization in **Restaurant** mode.
+
+1. Open a sample table and add existing products. Send every item quantity to the kitchen with **Send KOT**; the **Bill** action stays disabled while any unsent quantity remains.
+2. Once all items have been sent, select **Bill**. The invoice is created from the saved table-order price snapshots and the existing Retail tax, stock, invoice-numbering and audit transaction. The invoice preview opens from the existing invoice component.
+3. Close the preview and confirm the table shows **billed** with the invoice total, amount paid and remaining balance.
+4. Record a partial payment using a method and amount. The billed table stays occupied and the remaining balance is displayed. Record another payment for the remaining balance.
+5. After the invoice is fully paid, the order closes and the table returns to **Available** on the floor.
+6. Try an amount greater than the balance to confirm the API rejects overpayment. A retried payment request with the same idempotency key must not create a second payment.
+
+The local seed stays in Retail mode by default. Change it to Restaurant mode through Settings before this walkthrough. The existing Retail Billing module and `POST /api/sales` remain the control path for Retail transactions.

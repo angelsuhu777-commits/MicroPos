@@ -598,3 +598,10 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .restaurant-kot-section{margin-top:15px}.restaurant-kot-paper{width:min(100%,460px);margin:0 auto;background:#fff;color:#111;padding:20px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.restaurant-kot-paper h2,.restaurant-kot-paper p{text-align:center}.restaurant-kot-head{border-bottom:1px dashed #555;padding-bottom:10px;margin-bottom:10px}.restaurant-kot-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;padding:7px 0;border-bottom:1px dotted #bbb;font-size:14px}.restaurant-kot-line small{grid-column:1/-1}.restaurant-kot-cancel{font-weight:900}.restaurant-kot-actions{display:flex;justify-content:center;align-items:center;gap:8px;margin:15px auto;flex-wrap:wrap}.restaurant-kot-actions label{font-size:12px;color:var(--muted)}.restaurant-kot-actions select{border:1px solid #dfe4ed;border-radius:8px;padding:8px}
 @media(max-width:850px){.restaurant-order-layout{grid-template-columns:1fr}}
 @media print{body.restaurant-printing *{visibility:hidden!important}body.restaurant-printing .restaurant-kot-paper,body.restaurant-printing .restaurant-kot-paper *{visibility:visible!important}body.restaurant-printing .restaurant-kot-paper{position:absolute;left:0;top:0;width:58mm;max-width:58mm;padding:2mm;margin:0;font-size:10px;box-shadow:none}body.restaurant-printing.restaurant-print-80 .restaurant-kot-paper{width:80mm;max-width:80mm}body.restaurant-printing .restaurant-kot-line{font-size:11px;break-inside:avoid}body.restaurant-printing .restaurant-kot-actions{display:none!important}@page{margin:2mm}}
+
+
+/* Restaurant Phase 1B invoice settlement controls */
+.restaurant-billing-actions{display:flex;gap:8px;align-items:center}
+.restaurant-payment-form{border-top:1px solid #edf0f5;margin-top:14px;padding-top:14px}
+.restaurant-payment-actions{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+@media(max-width:600px){.restaurant-billing-actions,.restaurant-payment-actions{width:100%}.restaurant-billing-actions button,.restaurant-payment-actions button{flex:1}.restaurant-payment-form .form-grid{grid-template-columns:1fr}}

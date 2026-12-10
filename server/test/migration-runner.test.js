@@ -79,13 +79,19 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const restaurantChecksum = createHash("sha256").update(restaurantMigration, "utf8").digest("hex");
+  const paymentMigration = await fs.readFile(
+    new URL("../migrations/0005_restaurant_payment_idempotency.sql", import.meta.url),
+    "utf8"
+  );
+  const paymentChecksum = createHash("sha256").update(paymentMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
-  assert.match(result.stdout, /Discovered repository migration files: 4/);
+  assert.match(result.stdout, /Discovered repository migration files: 5/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
   assert.ok(result.stdout.includes(`4: 0004_restaurant_tables_orders_kots.sql ${restaurantChecksum}`));
+  assert.ok(result.stdout.includes(`5: 0005_restaurant_payment_idempotency.sql ${paymentChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -96,11 +102,12 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 4/);
+  assert.match(result.stdout, /Discovered repository migration files: 5/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
-  assert.match(result.stdout, /4: 0004_restaurant_tables_orders_kots\\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /4: 0004_restaurant_tables_orders_kots\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /5: 0005_restaurant_payment_idempotency\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });
@@ -138,7 +145,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode and restaurant migrations are discovered as versions 3 and 4", async () => {
+test("business mode, restaurant and payment migrations are discovered as versions 3, 4 and 5", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );
@@ -152,8 +159,12 @@ test("business mode and restaurant migrations are discovered as versions 3 and 4
     (migration) => migration.filename === "0004_restaurant_tables_orders_kots.sql"
   );
   assert.equal(restaurantMigration?.version, 4);
+  const paymentMigration = migrations.find(
+    (migration) => migration.filename === "0005_restaurant_payment_idempotency.sql"
+  );
+  assert.equal(paymentMigration?.version, 5);
   assert.deepEqual(
     migrations.map((migration) => migration.version),
-    [1, 2, 3, 4]
+    [1, 2, 3, 4, 5]
   );
 });

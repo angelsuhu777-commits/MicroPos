@@ -129,6 +129,10 @@ create table if not exists payments(
  currency_code char(3) not null, status text not null default 'paid',
  reference text, metadata jsonb not null default '{}'::jsonb, created_by uuid references users(id), created_at timestamptz not null default now()
 );
+alter table payments add column if not exists idempotency_key text;
+create unique index if not exists ux_payments_org_idempotency
+  on payments(organization_id,idempotency_key)
+  where idempotency_key is not null;
 create table if not exists customer_payments(
  id uuid primary key default gen_random_uuid(), organization_id uuid not null references organizations(id),
  customer_id uuid not null, invoice_id uuid, amount numeric(19,4) not null check(amount>0),
