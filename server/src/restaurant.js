@@ -87,13 +87,25 @@ export function buildKotSnapshot({ kotNumber, kotType = "items", order, table, i
   };
 }
 
-async function inTransaction(pool, callback) {
+async function inTransaction(pool, orgId, callback) {
   if (!pool || typeof pool.connect !== "function") {
     throw operationError("DATABASE_NOT_CONFIGURED", "Database is not configured.");
   }
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Serialize every write against business-mode changes and re-check under the same lock.
+    const organization = await client.query(
+      "select business_mode from organizations where id=$1 for update",
+      [orgId]
+    );
+    if (!organization.rowCount) {
+      throw operationError("ORGANIZATION_NOT_FOUND", "Organization not found.");
+    }
+    if (organization.rows[0].business_mode !== "restaurant") {
+      throw operationError("RESTAURANT_MODE_REQUIRED",
+        "Tables are available only when this organization is in Restaurant mode.");
+    }
     const value = await callback(client);
     await client.query("COMMIT");
     return value;
@@ -199,7 +211,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async createTable({ orgId, userId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         const storeId = await activeStore(client, orgId, body.store_id);
         const result = await client.query(
           "insert into restaurant_tables(organization_id,store_id,table_number,capacity,area,sort_order,created_by) " +
@@ -212,7 +224,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async updateTable({ orgId, tableId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         const beforeResult = await client.query(
           "select * from restaurant_tables where organization_id=$1 and id=$2 and is_active=true for update",
           [orgId, tableId]);
@@ -230,7 +242,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async archiveTable({ orgId, tableId, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         const table = await client.query(
           "select * from restaurant_tables where organization_id=$1 and id=$2 and is_active=true for update",
           [orgId, tableId]);
@@ -249,7 +261,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async openTable({ orgId, userId, tableId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         if (body.idempotency_key) {
           const prior = await client.query(
             "select * from restaurant_orders where organization_id=$1 and idempotency_key=$2",
@@ -302,7 +314,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async addItem({ orgId, userId, orderId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         if (body.idempotency_key) {
           const prior = await client.query(
             "select * from restaurant_order_items where organization_id=$1 and idempotency_key=$2",
@@ -336,7 +348,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async updateItem({ orgId, orderId, itemId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         await lockOpenOrder(client, orgId, orderId);
         const item = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 and id=$3 for update",
@@ -360,7 +372,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async removeItem({ orgId, orderId, itemId, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         await lockOpenOrder(client, orgId, orderId);
         const item = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 and id=$3 for update",
@@ -379,7 +391,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async sendKot({ orgId, userId, orderId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         const prior = await client.query(
           "select * from restaurant_kots where organization_id=$1 and idempotency_key=$2",
           [orgId, body.idempotency_key]);
@@ -421,7 +433,7 @@ export function createRestaurantService({ pool }) {
     },
 
     async cancelSentItem({ orgId, userId, orderId, itemId, body, req }) {
-      return inTransaction(pool, async (client) => {
+      return inTransaction(pool, orgId, async (client) => {
         const prior = await client.query(
           "select * from restaurant_kots where organization_id=$1 and idempotency_key=$2",
           [orgId, body.idempotency_key]);
@@ -492,6 +504,8 @@ export function createRestaurantService({ pool }) {
 function sendOperationError(res, error, fail) {
   const statuses = {
     DATABASE_NOT_CONFIGURED: 503,
+    ORGANIZATION_NOT_FOUND: 404,
+    RESTAURANT_MODE_REQUIRED: 403,
     VALIDATION_ERROR: 400,
     TABLE_NOT_FOUND: 404,
     STORE_NOT_FOUND: 404,

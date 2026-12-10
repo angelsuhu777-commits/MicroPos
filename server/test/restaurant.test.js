@@ -97,6 +97,9 @@ test("openTable reuses an existing open order instead of inserting another", asy
   const client = {
     async query(sql) {
       statements.push(sql);
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
       if (/select \* from restaurant_tables/i.test(sql)) return { rowCount: 1, rows: [{ id: tableId, store_id: "store-id", is_active: true }] };
       if (/select \* from restaurant_orders where organization_id=\$1 and table_id=\$2/i.test(sql)) return { rowCount: 1, rows: [existing] };
       return { rowCount: 1, rows: [] };
@@ -115,6 +118,9 @@ test("addItem snapshots product name and price at add time", async () => {
   const inserted = { id: itemId, order_id: orderId, product_id: productId, product_name_snapshot: "Tea", unit_price_snapshot: "42.50", quantity: "2", sent_quantity: "0", cancelled_quantity: "0" };
   const client = {
     async query(sql) {
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
       if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) return { rowCount: 1, rows: [{ id: orderId, status: "open" }] };
       if (/select id,name,selling_price from products/i.test(sql)) return { rowCount: 1, rows: [{ id: productId, name: "Tea", selling_price: "42.50" }] };
       if (/insert into restaurant_order_items/i.test(sql)) return { rowCount: 1, rows: [inserted] };
@@ -135,6 +141,9 @@ test("updateItem edits total quantity and removeItem deletes only unsent items",
   const client = {
     async query(sql) {
       statements.push(sql);
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
       if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) return { rowCount: 1, rows: [{ id: orderId, status: "open" }] };
       if (/select \* from restaurant_order_items/i.test(sql)) return { rowCount: 1, rows: [before] };
       if (/update restaurant_order_items/i.test(sql)) return { rowCount: 1, rows: [after] };
@@ -154,6 +163,9 @@ test("sendKot stores only unsent quantity, assigns KOT 002 and replays idempoten
   const state = { saved: null, snapshot: null, inserts: 0, sent: 0 };
   const client = {
     async query(sql, params = []) {
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
       if (/select \* from restaurant_kots where organization_id=\$1 and idempotency_key/i.test(sql)) return state.saved ? { rowCount: 1, rows: [state.saved] } : { rowCount: 0, rows: [] };
       if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) return { rowCount: 1, rows: [{ id: orderId, table_id: tableId, status: "open" }] };
       if (/select table_number,area from restaurant_tables/i.test(sql)) return { rowCount: 1, rows: [{ table_number: "T1", area: "Main" }] };
@@ -181,6 +193,9 @@ test("cancelSentItem creates a numbered cancellation KOT containing the reason",
   let snapshot = null;
   const client = {
     async query(sql, params = []) {
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
       if (/select \* from restaurant_kots where organization_id=\$1 and idempotency_key/i.test(sql)) return { rowCount: 0, rows: [] };
       if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) return { rowCount: 1, rows: [{ id: orderId, table_id: tableId, status: "open" }] };
       if (/select table_number,area from restaurant_tables/i.test(sql)) return { rowCount: 1, rows: [{ table_number: "T1", area: "Main" }] };
