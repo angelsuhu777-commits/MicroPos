@@ -117,7 +117,7 @@ test("openTable reuses an existing open order instead of inserting another", asy
 });
 
 test("addItem snapshots product name and price at add time", async () => {
-  const inserted = { id: itemId, order_id: orderId, product_id: productId, product_name_snapshot: "Tea", unit_price_snapshot: "42.50", quantity: "2", sent_quantity: "0", cancelled_quantity: "0" };
+  const inserted = { id: itemId, order_id: orderId, product_id: productId, product_name_snapshot: "Tea", unit_price_snapshot: "42.5000", quantity: "2", sent_quantity: "0", cancelled_quantity: "0" };
   const client = {
     async query(sql) {
       if (/select business_mode from organizations/i.test(sql)) {
@@ -133,7 +133,7 @@ test("addItem snapshots product name and price at add time", async () => {
   const service = createRestaurantService({ pool: { connect: async () => client } });
   const result = await service.addItem({ orgId, userId, orderId, body: { product_id: productId, quantity: 2 }, req: req() });
   assert.equal(result.item.product_name_snapshot, "Tea");
-  assert.equal(result.item.unit_price_snapshot, "42.50");
+  assert.equal(result.item.unit_price_snapshot, "42.5000");
 });
 
 test("updateItem edits total quantity and removeItem deletes only unsent items", async () => {

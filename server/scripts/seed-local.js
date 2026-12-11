@@ -55,6 +55,8 @@ async function main() {
       const customer1 = uuid(), customer2 = uuid(), supplier1 = uuid(), supplier2 = uuid();
       const grocery = uuid(), beverages = uuid(), homeCare = uuid(), tax = uuid();
       const rice = uuid(), tea = uuid(), soap = uuid(), invoice = uuid(), purchase = uuid();
+      const teaOptions = uuid(), teaHalf = uuid(), teaFull = uuid();
+      const teaExtras = uuid(), extraMilk = uuid(), extraSugar = uuid();
 
       await client.query(
         "INSERT INTO organizations(id,name,country_code,currency_code,gst_enabled,timezone,locale,business_mode) VALUES($1,'Puravigal Local Test','IN','INR',false,'Asia/Kolkata','en-IN','retail')",
@@ -89,6 +91,26 @@ async function main() {
         "($4,$2,$5,'Demo Tea 250 g','LOCAL-TEA-001','Local sample product',80,120,'INR',$6,3)," +
         "($7,$2,$8,'Demo Soap Bar','LOCAL-SOAP-001','Local sample product',18,30,'INR',$6,4)",
         [rice, org, grocery, tea, beverages, tax, soap, homeCare]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_option_sets(id,organization_id,product_id,version,created_by,updated_by)
+         VALUES($1,$2,$3,1,$4,$4)`,
+        [teaOptions, org, tea, user]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_variants(id,organization_id,option_set_id,product_id,name,price,sort_order)
+         VALUES($1,$2,$3,$4,'Half',70,1),($5,$2,$3,$4,'Full',120,2)`,
+        [teaHalf, org, teaOptions, tea, teaFull]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_addon_groups(id,organization_id,option_set_id,product_id,name,min_selections,max_selections,sort_order)
+         VALUES($1,$2,$3,$4,'Extras',0,2,1)`,
+        [teaExtras, org, teaOptions, tea]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_addons(id,organization_id,addon_group_id,product_id,name,price,sort_order)
+         VALUES($1,$2,$3,$4,'Extra milk',10,1),($5,$2,$3,$4,'Extra sugar',5,2)`,
+        [extraMilk, org, teaExtras, tea, extraSugar]
       );
       await client.query(
         "INSERT INTO customers(id,organization_id,name,phone,email,notes) VALUES " +

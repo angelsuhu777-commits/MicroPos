@@ -26,7 +26,8 @@ export const BUSINESS_MODE_MODULES = Object.freeze({
     "returns",
     "settings",
     "tables",
-    "kitchen"
+    "kitchen",
+    "menu"
   ])
 });
 
