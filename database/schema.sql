@@ -645,6 +645,9 @@ BEGIN
 END;
 $migration$;
 
+CREATE UNIQUE INDEX IF NOT EXISTS ux_stores_org_id_id
+  ON stores(organization_id,id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_restaurant_orders_store_daily_token
   ON restaurant_orders(organization_id,store_id,token_date,token_number)
   WHERE token_number IS NOT NULL;
