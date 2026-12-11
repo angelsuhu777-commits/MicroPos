@@ -724,7 +724,9 @@ function Tables({products,customers,settings,apiMode,currentUser,initialOrderId,
     await api.mergeRestaurantOrders(order.id,{target_order_id:targetOrder.order.id,source_order_version:Number(order.version),target_order_version:Number(targetOrder.order.version),source_table_version:Number(table.version),target_table_version:Number(target.version),idempotency_key:uid()});
     setNotice("Orders merged into "+target.table_number+". Previous KOT history remains on the source order.");
    }
-   setTable(target);setIsServiceOrder(false);await loadTables();await loadOrder(target.id);
+   const floor=await api.restaurantTables();const refreshedTables=floor.items||[];setTables(refreshedTables);
+   const refreshedTarget=refreshedTables.find(item=>item.id===target.id)||target;
+   setTable(refreshedTarget);setIsServiceOrder(false);await loadOrder(refreshedTarget.id);
    setTableOperation("");setOperationTargetId("");
   }catch(error){setNotice(error.message||"Unable to complete table operation.");}
   finally{setBusy(false);}
