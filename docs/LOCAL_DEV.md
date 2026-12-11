@@ -244,3 +244,17 @@ The token display is read-only and shows token number, order type and preparatio
 8. Switch to Retail mode and confirm the Reservations module is hidden and the API rejects direct access. Existing Retail tables, invoices and shared `POST /api/sales` remain unchanged.
 
 Reservations use the organization's configured timezone for future-date validation, retain an audit record for creation and status changes, and use additive migration `0011_restaurant_reservations.sql`, mirrored in `database/schema.sql`. No customer is automatically seated and no sales or billing records are created when a reservation is booked.
+
+## 20. Restaurant Phase 1I — raw materials and product recipes
+
+1. Set the local organization to **Restaurant** mode and open **Recipes & raw materials**. Owners and staff with the Inventory permission can access it; staff without Inventory permission and Retail organizations cannot.
+2. Create raw materials such as rice (kg), milk (ml), flour (g), oil (l), or disposables (pcs). Set a low-stock threshold for each.
+3. Use **Stock in** to receive a quantity and enter a reason. Confirm the active-store balance increases and the receipt is recorded as a raw-material movement.
+4. Select a menu product and add its ingredients with the quantity used for one sold product. Save the recipe, refresh, and confirm the saved recipe and version are retained.
+5. Open a Restaurant table, add the menu product, send its KOT and bill it. Confirm the recipe ingredient quantities are deducted from raw-material stock and each deduction is recorded against the invoice.
+6. Try billing when an ingredient balance is insufficient. Confirm the bill, invoice, Retail product stock changes and ingredient movements all roll back together; no partial deduction is retained.
+7. Add the same product more than once or add multiple products using the same ingredient. Confirm ingredient requirements are aggregated and each material balance is locked before any deduction.
+8. Retry a successfully billed order. Confirm the existing invoice is returned and ingredient stock is not deducted a second time. Edit a recipe in a second session and confirm stale versions are rejected.
+9. Confirm low-stock status appears at or below the configured threshold. Switch to Retail mode and confirm the module disappears and direct Restaurant inventory requests are rejected.
+
+Raw materials have independent per-store balances and do not reuse Retail product stock. Recipe deductions occur only during Restaurant billing, after the shared sale transaction succeeds and within that same database transaction. No changes are made to shared `server/src/sale.js` or `POST /api/sales`.
