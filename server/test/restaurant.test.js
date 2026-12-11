@@ -128,6 +128,134 @@ test("restaurantReports scopes all read-only report queries to organization and 
   assert.equal(result.from_date, "2026-12-01");
 });
 
+test("reservation access is Restaurant-only and requires Tables permission", async () => {
+  const denied = await checkAccess("retail", { orgId, role: "owner", permissions: [] });
+  assert.deepEqual(denied.failure, { status: 403, code: "RESTAURANT_MODE_REQUIRED" });
+  const middleware = createRestaurantAccessMiddleware({
+    requiredPermissions: ["tables"],
+    pool: { async query() { return { rowCount: 1, rows: [{ business_mode: "restaurant" }] }; } },
+    fail(_res, status, code) { throw Object.assign(new Error(code), { status, code }); }
+  });
+  let allowed = false;
+  await middleware({ user: { orgId, role: "cashier", permissions: ["kitchen"] } }, {}, () => { allowed = true; });
+  assert.equal(allowed, false);
+});
+
+test("createReservation validates future time, table capacity, overlap, idempotency and audit", async () => {
+  const calls = [];
+  const reservation = { id: "reservation-a", status: "confirmed", version: 1 };
+  const client = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (/select business_mode from organizations/i.test(sql)) return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      if (/select id from stores where organization_id=\$1 and is_active=true/i.test(sql)) return { rowCount: 1, rows: [{ id: "store-a" }] };
+      if (/select \(now\(\) at time zone/i.test(sql)) return { rowCount: 1, rows: [{ today: "2026-12-11", current_time: "10:00:00" }] };
+      if (/from restaurant_reservations[\s\S]*idempotency_key/i.test(sql)) return { rowCount: 0, rows: [] };
+      if (/from restaurant_tables[\s\S]*for update/i.test(sql)) return { rowCount: 1, rows: [{ id: tableId, capacity: 4 }] };
+      if (/from restaurant_reservations[\s\S]*starts_at < \$6/i.test(sql)) return { rowCount: 0, rows: [] };
+      if (/insert into restaurant_reservations/i.test(sql)) return { rowCount: 1, rows: [reservation] };
+      if (/insert into audit_logs/i.test(sql)) return { rowCount: 1, rows: [] };
+      throw new Error("Unexpected reservation query: " + sql);
+    },
+    release() {}
+  };
+  const result = await createRestaurantService({ pool: { connect: async () => client } }).createReservation({
+    orgId, userId, req: req(),
+    body: {
+      table_id: tableId, customer_name: "Guest", customer_phone: "9876543210",
+      reservation_date: "2026-12-11", starts_at: "18:00", ends_at: "19:00",
+      party_size: 3, notes: "Window seat", idempotency_key: "reservation-create-01"
+    }
+  });
+  assert.equal(result.reservation.id, "reservation-a");
+  assert.equal(result.idempotent, false);
+  assert.ok(calls.some(call => /for update/i.test(call.sql) && /restaurant_tables/i.test(call.sql)));
+  assert.ok(calls.some(call => /starts_at < \$6::time and ends_at > \$5::time/i.test(call.sql)));
+  assert.ok(calls.some(call => /insert into audit_logs/i.test(call.sql)));
+  assert.equal(calls.at(-1).sql, "COMMIT");
+});
+
+test("createReservation rejects past dates, table capacity and overlapping reservations", async () => {
+  const makeClient = ({ capacity = 4, overlap = false } = {}) => ({
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (/select business_mode from organizations/i.test(sql)) return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      if (/select id from stores where organization_id=\$1 and is_active=true/i.test(sql)) return { rowCount: 1, rows: [{ id: "store-a" }] };
+      if (/select \(now\(\) at time zone/i.test(sql)) return { rowCount: 1, rows: [{ today: "2026-12-11", current_time: "10:00:00" }] };
+      if (/from restaurant_reservations[\s\S]*idempotency_key/i.test(sql)) return { rowCount: 0, rows: [] };
+      if (/from restaurant_tables[\s\S]*for update/i.test(sql)) return { rowCount: 1, rows: [{ id: tableId, capacity }] };
+      if (/from restaurant_reservations[\s\S]*starts_at < \$6/i.test(sql)) return { rowCount: overlap ? 1 : 0, rows: overlap ? [{ id: "existing" }] : [] };
+      throw new Error("Unexpected query: " + sql);
+    },
+    release() {}
+  });
+  const makeBody = overrides => ({
+    table_id: tableId, customer_name: "Guest", customer_phone: "9876543210",
+    reservation_date: "2026-12-11", starts_at: "18:00", ends_at: "19:00",
+    party_size: 3, idempotency_key: "reservation-create-02", ...overrides
+  });
+  await assert.rejects(
+    createRestaurantService({ pool: { connect: async () => makeClient() } }).createReservation({
+      orgId, userId, req: req(), body: makeBody({ reservation_date: "2026-12-10" })
+    }),
+    error => error.code === "RESERVATION_IN_PAST"
+  );
+  await assert.rejects(
+    createRestaurantService({ pool: { connect: async () => makeClient({ capacity: 2 }) } }).createReservation({
+      orgId, userId, req: req(), body: makeBody({})
+    }),
+    error => error.code === "TABLE_CAPACITY_EXCEEDED"
+  );
+  await assert.rejects(
+    createRestaurantService({ pool: { connect: async () => makeClient({ overlap: true }) } }).createReservation({
+      orgId, userId, req: req(), body: makeBody({})
+    }),
+    error => error.code === "RESERVATION_CONFLICT"
+  );
+});
+
+test("reservation status transitions require current version and valid progression", async () => {
+  const calls = [];
+  const before = { id: "reservation-a", status: "confirmed", version: 2 };
+  const client = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (/select business_mode from organizations/i.test(sql)) return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      if (/from restaurant_reservations[\s\S]*for update/i.test(sql)) return { rowCount: 1, rows: [before] };
+      if (/update restaurant_reservations/i.test(sql)) return { rowCount: 1, rows: [{ ...before, status: "seated", version: 3 }] };
+      if (/insert into audit_logs/i.test(sql)) return { rowCount: 1, rows: [] };
+      throw new Error("Unexpected status query: " + sql);
+    },
+    release() {}
+  };
+  const result = await createRestaurantService({ pool: { connect: async () => client } }).updateReservationStatus({
+    orgId, reservationId: "reservation-a", body: { status: "seated", version: 2 }, req: req()
+  });
+  assert.equal(result.reservation.status, "seated");
+  assert.equal(result.reservation.version, 3);
+  assert.ok(calls.some(call => /where organization_id=\$1 and id=\$2 and version=\$4 returning/i.test(call.sql)));
+  assert.ok(calls.some(call => /insert into audit_logs/i.test(call.sql)));
+  assert.equal(calls.at(-1).sql, "COMMIT");
+});
+
+test("reservation listing is organization-scoped and accepts only validated filters", async () => {
+  let captured;
+  const pool = { async query(sql, values) {
+    captured = { sql, values };
+    return { rowCount: 1, rows: [{ id: "reservation-a", status: "confirmed" }] };
+  }};
+  const result = await createRestaurantService({ pool }).listReservations({
+    orgId, filters: { reservation_date: "2026-12-11", status: "confirmed" }
+  });
+  assert.deepEqual(captured.values, [orgId, "2026-12-11", "confirmed"]);
+  assert.match(captured.sql, /r\.organization_id=\$1/);
+  assert.match(captured.sql, /r\.reservation_date=\$2::date/);
+  assert.match(captured.sql, /r\.status=\$3/);
+  assert.equal(result.items[0].id, "reservation-a");
+});
+
 test("unsent quantity, editable total and sent-item removal rules are consistent", () => {
   assert.equal(unsentQuantity({ quantity: 6, sent_quantity: 2, cancelled_quantity: 1 }), 4);
   assert.equal(validateEditableQuantity({ quantity: 5, sent_quantity: 2 }, 3), 3);
