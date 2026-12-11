@@ -61,6 +61,7 @@ const modules=[
  {id:"kitchen",label:"Kitchen",icon:"kitchen"},
  {id:"token-display",label:"Token display",icon:"kitchen"},
  {id:"reservations",label:"Reservations",icon:"calendar"},
+ {id:"restaurant-inventory",label:"Recipes & raw materials",icon:"inventory"},
  {id:"menu",label:"Menu options",icon:"products"},
  {id:"restaurant-reports",label:"Restaurant reports",icon:"reports"}
 ];
@@ -755,6 +756,64 @@ function AddUserModal({onClose,onCreated}){
 
 
 
+function RestaurantInventoryRecipes({apiMode,products,settings}) {
+ const [materials,setMaterials]=useState([]),[recipes,setRecipes]=useState([]),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const [materialForm,setMaterialForm]=useState({name:"",unit_code:"g",low_stock_threshold:"0"});
+ const [stockForm,setStockForm]=useState({material_id:"",quantity:"",reason:"Opening stock"});
+ const [selectedProduct,setSelectedProduct]=useState(products[0]?.id||"");
+ const [recipeItems,setRecipeItems]=useState([]);
+ const refresh=async()=>{
+  if(!apiMode){setNotice("Connect to the live API to manage restaurant raw materials and recipes.");return;}
+  const [m,r]=await Promise.all([api.restaurantRawMaterials(),api.restaurantProductRecipes()]);
+  setMaterials(m.items||[]);setRecipes(r.items||[]);
+  if(!stockForm.material_id&&m.items?.length)setStockForm(v=>({...v,material_id:m.items[0].id}));
+ };
+ useEffect(()=>{refresh().catch(e=>setNotice(e.message));},[apiMode]);
+ useEffect(()=>{
+  const recipe=recipes.find(item=>item.product_id===selectedProduct);
+  setRecipeItems((recipe?.items||[]).map(item=>({raw_material_id:item.raw_material_id,quantity_per_product:String(item.quantity_per_product)})));
+ },[selectedProduct,recipes]);
+ const createMaterial=async e=>{
+  e.preventDefault();if(!materialForm.name.trim())return;
+  setBusy(true);try{
+   await api.createRestaurantRawMaterial({...materialForm,low_stock_threshold:Number(materialForm.low_stock_threshold),idempotency_key:crypto.randomUUID()});
+   setMaterialForm({name:"",unit_code:"g",low_stock_threshold:"0"});await refresh();setNotice("Raw material created.");
+  }catch(error){setNotice(error.message)}finally{setBusy(false);}
+ };
+ const stockIn=async e=>{
+  e.preventDefault();setBusy(true);try{
+   await api.stockInRestaurantRawMaterial(stockForm.material_id,{quantity:Number(stockForm.quantity),reason:stockForm.reason,idempotency_key:crypto.randomUUID()});
+   setStockForm(v=>({...v,quantity:""}));await refresh();setNotice("Stock added.");
+  }catch(error){setNotice(error.message)}finally{setBusy(false);}
+ };
+ const saveRecipe=async e=>{
+  e.preventDefault();setBusy(true);try{
+   const current=recipes.find(item=>item.product_id===selectedProduct);
+   await api.saveRestaurantProductRecipe(selectedProduct,{
+    version:Number(current?.version||0),
+    items:recipeItems.filter(item=>item.raw_material_id&&Number(item.quantity_per_product)>0).map(item=>({...item,quantity_per_product:Number(item.quantity_per_product)})),
+    idempotency_key:crypto.randomUUID()
+   });
+   await refresh();setNotice("Recipe saved."); 
+  }catch(error){setNotice(error.message)}finally{setBusy(false);}
+ };
+ const addIngredient=()=>setRecipeItems(v=>[...v,{raw_material_id:materials[0]?.id||"",quantity_per_product:""}]);
+ const updateIngredient=(index,key,value)=>setRecipeItems(v=>v.map((item,i)=>i===index?{...item,[key]:value}:item));
+ return <div className="page">
+  <div className="page-head"><div><p className="eyebrow">RESTAURANT INVENTORY</p><h2>Recipes & raw materials</h2><p>Track ingredient stock and define what each menu item consumes.</p></div><button className="secondary" onClick={()=>refresh().catch(e=>setNotice(e.message))}>Refresh</button></div>
+  {notice&&<div className="alert" role="status">{notice}</div>}
+  {!apiMode&&<div className="alert">Live API connection is required. Demo mode does not save ingredient stock or deduct recipes.</div>}
+  <div className="stats-grid"><Stat label="Raw materials" value={materials.length} sub="Active ingredients"/><Stat label="Low stock" value={materials.filter(m=>m.low_stock).length} sub="At or below threshold"/><Stat label="Recipes" value={recipes.filter(r=>r.items?.length).length} sub="Menu items with ingredients"/></div>
+  <section className="card form-card"><h3>Add raw material</h3><form onSubmit={createMaterial}><div className="form-grid"><Field label="Material name" value={materialForm.name} onChange={e=>setMaterialForm(v=>({...v,name:e.target.value}))}/><Field label="Unit"><select value={materialForm.unit_code} onChange={e=>setMaterialForm(v=>({...v,unit_code:e.target.value}))}><option value="g">Gram (g)</option><option value="kg">Kilogram (kg)</option><option value="ml">Millilitre (ml)</option><option value="l">Litre (l)</option><option value="pcs">Pieces (pcs)</option></select></Field><Field label="Low-stock threshold" type="number" min="0" step="0.0001" value={materialForm.low_stock_threshold} onChange={e=>setMaterialForm(v=>({...v,low_stock_threshold:e.target.value}))}/></div><button className="primary" disabled={busy||!apiMode}>Save raw material</button></form></section>
+  <section className="card form-card"><h3>Stock in</h3><form onSubmit={stockIn}><div className="form-grid"><Field label="Raw material"><select value={stockForm.material_id} onChange={e=>setStockForm(v=>({...v,material_id:e.target.value}))}>{materials.map(m=><option key={m.id} value={m.id}>{m.name} ({m.unit_code})</option>)}</select></Field><Field label="Quantity received" type="number" min="0.0001" step="0.0001" value={stockForm.quantity} onChange={e=>setStockForm(v=>({...v,quantity:e.target.value}))}/><Field label="Reason" value={stockForm.reason} onChange={e=>setStockForm(v=>({...v,reason:e.target.value}))}/></div><button className="primary" disabled={busy||!apiMode||!stockForm.material_id||Number(stockForm.quantity)<=0}>Add stock</button></form></section>
+  <section className="card"><div className="section-title"><div><h3>Raw material stock</h3><small>Balances are scoped to the active store.</small></div></div>{materials.length?<div className="table-wrap"><table><thead><tr><th>Material</th><th>Available</th><th>Low-stock threshold</th><th>Status</th></tr></thead><tbody>{materials.map(m=><tr key={m.id}><td><strong>{m.name}</strong></td><td>{Number(m.stock).toFixed(4)} {m.unit_code}</td><td>{Number(m.low_stock_threshold).toFixed(4)} {m.unit_code}</td><td>{m.low_stock?<span className="warning">Low stock</span>:<span className="success">Healthy</span>}</td></tr>)}</tbody></table></div>:<Empty title="No raw materials" text="Add ingredients such as rice, milk, flour or oil above."/>}</section>
+  <section className="card form-card"><h3>Product recipes</h3><p>Select a menu product and set the ingredient quantity used for one sold unit.</p><form onSubmit={saveRecipe}><Field label="Menu product"><select value={selectedProduct} onChange={e=>setSelectedProduct(e.target.value)}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+   {recipeItems.map((item,index)=><div className="form-grid three" key={index}><Field label="Raw material"><select value={item.raw_material_id} onChange={e=>updateIngredient(index,"raw_material_id",e.target.value)}>{materials.map(m=><option key={m.id} value={m.id}>{m.name} ({m.unit_code})</option>)}</select></Field><Field label="Quantity per product" type="number" min="0.0001" step="0.0001" value={item.quantity_per_product} onChange={e=>updateIngredient(index,"quantity_per_product",e.target.value)}/><button type="button" className="text-button" onClick={()=>setRecipeItems(v=>v.filter((_,i)=>i!==index))}>Remove</button></div>)}
+   <div className="modal-form-actions"><button type="button" className="secondary" disabled={!materials.length} onClick={addIngredient}>Add ingredient</button><button className="primary" disabled={busy||!apiMode||!selectedProduct}>Save recipe</button></div>
+  </form></section>
+ </div>;
+}
+
 function RestaurantReservations({apiMode}) {
  const [reservations,setReservations]=useState([]);
  const [tables,setTables]=useState([]);
@@ -1151,6 +1210,6 @@ export default function App(){
   setData(current=>({...current,settings:{...current.settings,...refreshedSettings}}));
   return refreshedUser;
  };
- const content=safeActive==="dashboard"?<Dashboard data={data} settings={settings} onGo={go} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="kitchen"?<KitchenDisplay apiMode={apiMode}/>:safeActive==="token-display"?<TokenDisplay apiMode={apiMode}/>:safeActive==="reservations"?<RestaurantReservations apiMode={apiMode}/>:safeActive==="orders"?<RestaurantOrders apiMode={apiMode} onOpenOrder={id=>{setPendingRestaurantOrderId(id);go("tables");}}/>:safeActive==="tables"?<Tables products={data.products} customers={data.customers} settings={settings} apiMode={apiMode} currentUser={currentUser} initialOrderId={pendingRestaurantOrderId} onOrderConsumed={()=>setPendingRestaurantOrderId("")} onOrderClosed={()=>go("orders")}/>:safeActive==="menu"?<RestaurantMenuOptions products={data.products} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="billing"?<Billing data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="products"?<Products data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="inventory"?<Inventory data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="purchases"?<Purchases data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="customers"?<People kind="Customers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="suppliers"?<People kind="Suppliers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="reports"?<Reports data={data} settings={settings} apiMode={apiMode}/>:safeActive==="restaurant-reports"?<RestaurantReports settings={settings} apiMode={apiMode}/>:safeActive==="returns"?<Returns data={data} setData={setData} settings={settings} apiMode={apiMode}/>:<Settings data={data} setData={setData} settings={settings} setSettings={setSettings} apiMode={apiMode} onLogout={logout} currentUser={currentUser} teamRefresh={teamRefresh} onBusinessModeChanged={refreshBusinessModeContext}/>;
+ const content=safeActive==="dashboard"?<Dashboard data={data} settings={settings} onGo={go} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="kitchen"?<KitchenDisplay apiMode={apiMode}/>:safeActive==="token-display"?<TokenDisplay apiMode={apiMode}/>:safeActive==="reservations"?<RestaurantReservations apiMode={apiMode}/>:safeActive==="restaurant-inventory"?<RestaurantInventoryRecipes apiMode={apiMode} products={data.products} settings={settings}/>:safeActive==="orders"?<RestaurantOrders apiMode={apiMode} onOpenOrder={id=>{setPendingRestaurantOrderId(id);go("tables");}}/>:safeActive==="tables"?<Tables products={data.products} customers={data.customers} settings={settings} apiMode={apiMode} currentUser={currentUser} initialOrderId={pendingRestaurantOrderId} onOrderConsumed={()=>setPendingRestaurantOrderId("")} onOrderClosed={()=>go("orders")}/>:safeActive==="menu"?<RestaurantMenuOptions products={data.products} apiMode={apiMode} currentUser={currentUser}/>:safeActive==="billing"?<Billing data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="products"?<Products data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="inventory"?<Inventory data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="purchases"?<Purchases data={data} setData={setData} settings={settings} apiMode={apiMode}/>:safeActive==="customers"?<People kind="Customers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="suppliers"?<People kind="Suppliers" data={data} setData={setData} apiMode={apiMode}/>:safeActive==="reports"?<Reports data={data} settings={settings} apiMode={apiMode}/>:safeActive==="restaurant-reports"?<RestaurantReports settings={settings} apiMode={apiMode}/>:safeActive==="returns"?<Returns data={data} setData={setData} settings={settings} apiMode={apiMode}/>:<Settings data={data} setData={setData} settings={settings} setSettings={setSettings} apiMode={apiMode} onLogout={logout} currentUser={currentUser} teamRefresh={teamRefresh} onBusinessModeChanged={refreshBusinessModeContext}/>;
  return <div className="app">{globalToast&&<div className={"global-toast "+globalToast.type} role="status" aria-live="polite"><span className="global-toast-icon" aria-hidden="true">{globalToast.type==="error"?"!":"✓"}</span><span>{globalToast.message}</span><button type="button" aria-label="Dismiss notification" onClick={()=>setGlobalToast(null)}>×</button></div>}<header className="topbar"><div className="brand" onClick={()=>go("dashboard")}><div className="logo"><span className="brand-mark">P</span></div><div><strong>Puravigal <em>POS</em></strong><span>Micro POS · Professional quality</span></div></div><div className="top-actions"><div className="account-area"><button className={"user-chip"+(accountOpen?" account-open":"")} onClick={()=>setAccountOpen(v=>!v)} aria-expanded={accountOpen}><span className="user-avatar">{String(currentUser.display_name||currentUser.email||"O").trim().charAt(0).toUpperCase()}</span><span className="user-identity"><b>{currentUser.display_name||"Owner"}</b><small>{currentUser.role==="owner"?"Super Admin":"Normal User"}</small></span><span className="account-chevron">⌄</span></button>{accountOpen&&<><button className="account-dismiss" aria-label="Close account menu" onClick={()=>setAccountOpen(false)}></button><div className="account-menu"><div className="account-menu-profile"><strong>{currentUser.display_name||"Owner"}</strong><small>{currentUser.email||""}</small></div>{isSuperAdmin&&<button onClick={()=>{addUserIntent.current=true;setAddUserOpen(true);setAccountOpen(false);}}><NavIcon name="customers"/>Add user</button>}{isSuperAdmin&&<button onClick={()=>go("settings")}><NavIcon name="settings"/>Account & business settings</button>}<button className="account-signout" onClick={logout}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>Sign out</button></div></>}</div></div></header><main><div className="mobile-head"><p className="eyebrow">PURAVIGAL POS</p><h1>{modules.find(x=>x.id===safeActive)?.label}</h1></div><section className="workspace-shell"><aside className="sidebar"><div className="side-title">Workspace</div>{visibleModules.map(m=><button key={m.id} className={safeActive===m.id?"side-item selected":"side-item"} onClick={()=>go(m.id)}><span className="side-icon"><NavIcon name={m.icon}/></span>{m.label}</button>)}</aside><div className="content">{content}</div></section></main><nav className="bottom-nav">{visibleModules.slice(0,5).map(m=><button key={m.id} className={safeActive===m.id?"selected":""} onClick={()=>go(m.id)}><span className="side-icon"><NavIcon name={m.icon}/></span><small>{m.label}</small></button>)}</nav>{authReady&&isSuperAdmin&&addUserIntent.current&&addUserOpen&&<AddUserModal onClose={()=>{addUserIntent.current=false;setAddUserOpen(false);}} onCreated={()=>{addUserIntent.current=false;setAddUserOpen(false);setTeamRefresh(v=>v+1);}}/>}{authReady&&isSuperAdmin&&upgradeOpen&&<RazorpayUpgrade user={currentUser} onClose={()=>setUpgradeOpen(false)}/>}</div>
 }
