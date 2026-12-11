@@ -147,14 +147,20 @@ test("reservation access is Restaurant-only and requires Tables permission", asy
   const denied = await checkAccess("retail", { orgId, role: "owner", permissions: [] });
   assert.equal(denied.passed, false);
   assert.equal(denied.failure.code, "RESTAURANT_MODE_REQUIRED");
+  let failure = null;
   const middleware = createRestaurantAccessMiddleware({
     requiredPermissions: ["tables"],
     pool: { async query() { return { rowCount: 1, rows: [{ business_mode: "restaurant" }] }; } },
-    fail(_res, status, code) { throw Object.assign(new Error(code), { status, code }); }
+    fail(_res, status, code) { failure = { status, code }; }
   });
   let allowed = false;
   await middleware({ user: { orgId, role: "cashier", permissions: ["kitchen"] } }, {}, () => { allowed = true; });
   assert.equal(allowed, false);
+  assert.deepEqual(failure, { status: 403, code: "FORBIDDEN" });
+  failure = null;
+  await middleware({ user: { orgId, role: "cashier", permissions: ["tables"] } }, {}, () => { allowed = true; });
+  assert.equal(allowed, true);
+  assert.equal(failure, null);
 });
 
 test("createReservation validates future time, table capacity, overlap, idempotency and audit", async () => {
@@ -1167,7 +1173,7 @@ test("Kitchen module is restaurant-only and Retail module list remains unchanged
     businessMode: "retail", modules, role: "cashier", permissions: ["kitchen"]
   });
   assert.deepEqual(kitchenStaff.map((module) => module.id), ["kitchen", "token-display"]);
-  assert.deepEqual(tablesStaff.map((module) => module.id), ["tables", "kitchen"]);
+  assert.deepEqual(tablesStaff.map((module) => module.id), ["tables", "kitchen", "reservations"]);
   assert.deepEqual(retailKitchenStaff, []);
 });
 
