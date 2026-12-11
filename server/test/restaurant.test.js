@@ -596,8 +596,12 @@ test("billOrder matches invoice financial lines as a multiset and labels identic
     });
     const invoice = {
       id: invoiceId, invoice_number: "INV-MULTISET", status: "issued",
-      currency_code: "INR", subtotal: "85.0000", discount_total: "0.0000",
-      tax_total: "0.0000", grand_total: "85.0000", paid_total: "0.0000",
+      currency_code: "INR", subtotal: scenario.items.reduce((sum, item) =>
+        sum + (Number(item.quantity) - Number(item.cancelled_quantity)) * Number(item.unit_price_snapshot), 0
+      ).toFixed(4), discount_total: "0.0000",
+      tax_total: "0.0000", grand_total: scenario.items.reduce((sum, item) =>
+        sum + (Number(item.quantity) - Number(item.cancelled_quantity)) * Number(item.unit_price_snapshot), 0
+      ).toFixed(4), paid_total: "0.0000",
       tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
     };
     const service = createRestaurantService({
