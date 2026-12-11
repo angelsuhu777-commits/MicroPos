@@ -50,6 +50,25 @@ test("Restaurant grants owners automatically and staff only with tables permissi
   assert.equal(denied.failure.code, "FORBIDDEN");
 });
 
+test("restaurant reports are available only in Restaurant mode", () => {
+  const restaurant = getVisibleModules({
+    businessMode: "restaurant",
+    modules: ["reports","restaurant-reports","tables","billing"].map(id=>({id})),
+    role: "owner",
+    permissions: []
+  }).map(module=>module.id);
+  const retail = getVisibleModules({
+    businessMode: "retail",
+    modules: ["reports","restaurant-reports","tables","billing"].map(id=>({id})),
+    role: "owner",
+    permissions: []
+  }).map(module=>module.id);
+  assert.ok(restaurant.includes("restaurant-reports"));
+  assert.ok(restaurant.includes("reports"));
+  assert.ok(!retail.includes("restaurant-reports"));
+  assert.ok(retail.includes("reports"));
+});
+
 test("unsent quantity, editable total and sent-item removal rules are consistent", () => {
   assert.equal(unsentQuantity({ quantity: 6, sent_quantity: 2, cancelled_quantity: 1 }), 4);
   assert.equal(validateEditableQuantity({ quantity: 5, sent_quantity: 2 }, 3), 3);
