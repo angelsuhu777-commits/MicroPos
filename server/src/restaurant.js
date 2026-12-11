@@ -1830,6 +1830,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
       productId: req.params.productId, body, req
     });
   }));
+  router.get("/reports", endpoint(req => {
+    const filters=parseBody(restaurantReportFiltersSchema,req.query);
+    if(filters.from_date>filters.to_date)throw operationError("VALIDATION_ERROR","From date must be on or before to date.");
+    return service.restaurantReports({orgId:req.user.orgId,filters});
+  }));
   router.get("/orders", endpoint(req => {
     const filters=parseBody(restaurantOrderFiltersSchema,req.query);
     if(filters.from_date&&filters.to_date&&filters.from_date>filters.to_date)throw operationError("VALIDATION_ERROR","From date must be on or before to date.");
