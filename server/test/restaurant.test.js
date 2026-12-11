@@ -84,16 +84,20 @@ test("restaurant reports are available only in Restaurant mode", () => {
 });
 
 test("restaurant report access requires the reports permission", async () => {
+  let failure = null;
   const middleware = createRestaurantAccessMiddleware({
     requiredPermissions: ["reports"],
     pool: { async query() { return { rowCount: 1, rows: [{ business_mode: "restaurant" }] }; } },
-    fail(_res, status, code) { throw Object.assign(new Error(code), { status, code }); }
+    fail(_res, status, code) { failure = { status, code }; }
   });
   let allowed = false;
   await middleware({ user: { orgId, role: "cashier", permissions: ["tables"] } }, {}, () => { allowed = true; });
   assert.equal(allowed, false);
+  assert.deepEqual(failure, { status: 403, code: "FORBIDDEN" });
+  failure = null;
   await middleware({ user: { orgId, role: "cashier", permissions: ["reports"] } }, {}, () => { allowed = true; });
   assert.equal(allowed, true);
+  assert.equal(failure, null);
 });
 
 test("restaurantReports scopes all read-only report queries to organization and selected dates", async () => {
