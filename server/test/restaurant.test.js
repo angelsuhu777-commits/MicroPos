@@ -172,6 +172,9 @@ test("addItem stores variant and add-on snapshots as a separately priced order l
       if (/select business_mode from organizations/i.test(sql)) {
         return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
       }
+      if (/select \* from restaurant_order_items where organization_id=\$1 and idempotency_key=\$2/i.test(sql)) {
+        return { rowCount: 0, rows: [] };
+      }
       if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) {
         return { rowCount: 1, rows: [{ id: orderId, status: "open" }] };
       }
@@ -326,6 +329,7 @@ function billingQueryOrder(state) {
     if (/update restaurant_orders set status='closed'/i.test(query)) return "order_closed";
     if (/update restaurant_orders set version=/i.test(query)) return "order_version";
     if (/insert into audit_logs\(/i.test(query)) return "audit";
+    if (/select id,product_id,quantity,unit_price\s+from invoice_items/i.test(query)) return "invoice_line_match";
     if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(query)) return "invoice_items";
     return "unexpected:" + query.replace(/\s+/g, " ").slice(0, 90);
   });
@@ -346,7 +350,19 @@ function billingFixture(options = {}) {
     paymentInserts: [],
     orderUpdates: [],
     invoiceUpdates: [],
-    queries: []
+    queries: [],
+    invoiceLines: options.invoiceLines || (options.items || []).map((item, index) => {
+      const quantity = Number(item.quantity) - Number(item.cancelled_quantity || 0);
+      if (quantity <= 0) return null;
+      return {
+        id: `invoice-item-${index + 1}`,
+        product_id: item.product_id,
+        description: item.product_name_snapshot,
+        quantity: quantity.toFixed(4),
+        unit_price: item.unit_price_snapshot
+      };
+    }).filter(Boolean),
+    descriptionUpdates: []
   };
 
   const client = {
@@ -370,12 +386,23 @@ function billingFixture(options = {}) {
       if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(sql)) {
         return state.invoice ? { rowCount: 1, rows: [{ ...state.invoice }] } : { rowCount: 0, rows: [] };
       }
+      if (/select id,product_id,quantity,unit_price\s+from invoice_items/i.test(sql)) {
+        return { rowCount: state.invoiceLines.length, rows: state.invoiceLines.map(line => ({ ...line })) };
+      }
+      if (/update invoice_items set description=\$2 where id=\$1/i.test(sql)) {
+        state.descriptionUpdates.push({ id: params[0], description: params[1] });
+        const line = state.invoiceLines.find(item => item.id === params[0]);
+        if (line) line.description = params[1];
+        return { rowCount: 1, rows: [] };
+      }
       if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(sql)) {
-        return { rowCount: 1, rows: [{
-          id: "invoice-item-1", product_id: productId, description: "Tea",
-          quantity: "3.0000", unit_price: "25.0000", discount_amount: "0.0000",
-          taxable_amount: "75.0000", tax_rate: "0.0000", tax_amount: "0.0000", line_total: "75.0000"
-        }] };
+        return {
+          rowCount: state.invoiceLines.length,
+          rows: state.invoiceLines.map(line => ({
+            ...line, discount_amount: "0.0000", taxable_amount: "0.0000",
+            tax_rate: "0.0000", tax_amount: "0.0000", line_total: "0.0000"
+          }))
+        };
       }
       if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
         const previous = state.payments.find(payment => payment.idempotency_key === params[1]);
@@ -495,9 +522,100 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "order_billed",
-    "audit", "invoice_items", "commit"
+    "bill_idempotency_check", "organization_currency", "invoice_line_match",
+    "order_billed", "audit", "invoice_items", "commit"
   ]);
+});
+
+test("billOrder matches invoice financial lines as a multiset and labels identical lines deterministically", async () => {
+  const cases = [
+    {
+      name: "one plain item",
+      items: [{
+        id: "item-plain", product_id: productId, product_name_snapshot: "Tea",
+        quantity: 1, sent_quantity: 1, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+      }],
+      invoiceLines: [{
+        id: "line-plain", product_id: productId, quantity: "1.0000", unit_price: "25.0000",
+        description: "Tea"
+      }],
+      expectedDescriptions: []
+    },
+    {
+      name: "same product with different variant prices",
+      items: [
+        {
+          id: "item-half", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Half" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "20.0000"
+        },
+        {
+          id: "item-full", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Full" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "40.0000"
+        }
+      ],
+      invoiceLines: [
+        { id: "line-full", product_id: productId, quantity: "1.0000", unit_price: "40.0000", description: "Tea" },
+        { id: "line-half", product_id: productId, quantity: "1.0000", unit_price: "20.0000", description: "Tea" }
+      ],
+      expectedDescriptions: [
+        { id: "line-half", description: "Tea — Half" },
+        { id: "line-full", description: "Tea — Full" }
+      ]
+    },
+    {
+      name: "same product with identical financial values",
+      items: [
+        {
+          id: "item-a", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Regular" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+        },
+        {
+          id: "item-b", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Large" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+        }
+      ],
+      invoiceLines: [
+        { id: "line-b", product_id: productId, quantity: "1.0000", unit_price: "25.0000", description: "Tea" },
+        { id: "line-a", product_id: productId, quantity: "1.0000", unit_price: "25.0000", description: "Tea" }
+      ],
+      expectedDescriptions: [
+        { id: "line-a", description: "Tea — Regular" },
+        { id: "line-b", description: "Tea — Large" }
+      ]
+    }
+  ];
+
+  for (const scenario of cases) {
+    const { state, pool } = billingFixture({
+      items: scenario.items,
+      invoiceLines: scenario.invoiceLines
+    });
+    const invoice = {
+      id: invoiceId, invoice_number: "INV-MULTISET", status: "issued",
+      currency_code: "INR", subtotal: "85.0000", discount_total: "0.0000",
+      tax_total: "0.0000", grand_total: "85.0000", paid_total: "0.0000",
+      tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
+    };
+    const service = createRestaurantService({
+      pool,
+      executeSale: async () => { state.invoice = invoice; return { invoice, idempotent: false }; },
+      saleHelpers: {}
+    });
+    const result = await service.billOrder({
+      orgId, orderId, body: { version: 3, idempotency_key: "bill-multiset-" + scenario.name.replace(/\\s+/g, "-") }, req: req()
+    });
+    assert.equal(result.invoice.id, invoiceId, scenario.name);
+    assert.equal(result.order.status, "billed", scenario.name);
+    assert.deepEqual(
+      state.descriptionUpdates.sort((a, b) => a.id.localeCompare(b.id)),
+      scenario.expectedDescriptions,
+      scenario.name
+    );
+  }
 });
 
 test("billOrder propagates stock shortage from the shared sale transaction without billing the order", async () => {
@@ -896,8 +1014,8 @@ test("takeaway and delivery token allocation is transactional and idempotent", a
       if(/select business_mode from organizations where id=\$1 for update/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
       if(/select \* from restaurant_orders where organization_id=\$1 and idempotency_key=\$2/i.test(sql))return {rowCount:0,rows:[]};
       if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-1"}]};
-      if(/token_date/i.test(sql))return {rowCount:1,rows:[{token_date:"2026-12-11"}]};
       if(/insert into restaurant_daily_tokens/i.test(sql))return {rowCount:1,rows:[{last_token:7}]};
+      if(/select \(now\(\) at time zone/i.test(sql))return {rowCount:1,rows:[{token_date:"2026-12-11"}]};
       if(/insert into restaurant_orders/i.test(sql))return {rowCount:1,rows:[order]};
       if(/insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
       throw new Error("Unexpected SQL: "+sql);
