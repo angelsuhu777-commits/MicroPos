@@ -231,3 +231,16 @@ Permission updates are organization-scoped, owner-only, validated against the se
 7. Confirm the display refreshes every five seconds and pauses polling when its browser tab is hidden.
 
 The token display is read-only and shows token number, order type and preparation status only. It uses existing restaurant orders and KOT status history; no migration is required. The Retail navigation and shared sales endpoint remain unchanged.
+
+## 19. Restaurant Phase 1H — reservations
+
+1. Set the local organization to **Restaurant** mode and open **Reservations**. Owners and staff with the Tables permission can use this module; Retail organizations and staff without Tables permission cannot.
+2. Create a reservation with guest name, phone, date, start/end time, party size and optional notes. Optionally assign an active table. Leave the table unassigned when seating will be decided later.
+3. Confirm the server rejects dates/times in the past, end times not later than start times, parties above the selected table capacity, inactive or cross-store tables, and overlapping reservations for the same table. Two reservations may use the same table when their time ranges do not overlap.
+4. Use the date and status filters to review the active store's schedule. The list is scoped to the authenticated organization and active store.
+5. Mark a confirmed reservation **Seated**, then **Complete**. A confirmed reservation can also be cancelled or marked No-show. Completed, cancelled and No-show reservations are terminal.
+6. Open a second session and try changing a reservation with an old version. Confirm the stale update is rejected and the current schedule can be refreshed.
+7. Retry a create request with the same idempotency key and identical details; it returns the original reservation. Reusing that key with different details is rejected.
+8. Switch to Retail mode and confirm the Reservations module is hidden and the API rejects direct access. Existing Retail tables, invoices and shared `POST /api/sales` remain unchanged.
+
+Reservations use the organization's configured timezone for future-date validation, retain an audit record for creation and status changes, and use additive migration `0011_restaurant_reservations.sql`, mirrored in `database/schema.sql`. No customer is automatically seated and no sales or billing records are created when a reservation is booked.
