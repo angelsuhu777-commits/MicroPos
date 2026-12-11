@@ -1261,10 +1261,12 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         );
         if (!organization.rowCount) throw operationError("ORGANIZATION_NOT_FOUND", "Organization not found.");
 
+        const discountType = body.discount_type || "fixed";
+        const discountValue = body.discount_value ?? 0;
         const billSubtotalUnits = billableItems.reduce((sum, item) =>
           sum + decimalToUnits(item.unit_price) * decimalToUnits(item.quantity) / 10000n, 0n);
-        const requestedDiscountUnits = decimalToUnits(body.discount_value);
-        const discountUnits = body.discount_type === "percent"
+        const requestedDiscountUnits = decimalToUnits(discountValue);
+        const discountUnits = discountType === "percent"
           ? (billSubtotalUnits * requestedDiscountUnits + 500000n) / 1000000n
           : requestedDiscountUnits;
         if (discountUnits > billSubtotalUnits) {
@@ -1292,11 +1294,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
                  restaurant_discount_reason=$5,
                  updated_at=now()
            where organization_id=$1 and id=$2`,
-          [orgId, invoice.id, body.discount_type, body.discount_value.toFixed(4), body.discount_reason || null]
+          [orgId, invoice.id, discountType, Number(discountValue).toFixed(4), body.discount_reason || null]
         );
         Object.assign(invoice, {
-          restaurant_discount_type: body.discount_type,
-          restaurant_discount_value: body.discount_value.toFixed(4),
+          restaurant_discount_type: discountType,
+          restaurant_discount_value: Number(discountValue).toFixed(4),
           restaurant_discount_reason: body.discount_reason || null
         });
         // invoice_items has no durable line-number column. Validate the financial
