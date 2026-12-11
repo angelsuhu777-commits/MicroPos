@@ -29,6 +29,7 @@ export const BUSINESS_MODE_MODULES = Object.freeze({
     "orders",
     "kitchen",
     "token-display",
+    "reservations",
     "menu",
     "restaurant-reports"
   ])
@@ -57,6 +58,9 @@ export function getVisibleModules({ businessMode, modules, role, permissions }) 
     }
     if (module.id === "token-display") {
       return permissions.includes("kitchen");
+    }
+    if (module.id === "reservations") {
+      return permissions.includes("tables");
     }
     return module.id === "restaurant-reports" && permissions.includes("reports");
   });
