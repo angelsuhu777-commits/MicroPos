@@ -430,7 +430,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       ];
       if (filters.order_type) {
         values.push(filters.order_type);
-        clauses.push(`o.order_type=${values.length}`);
+        clauses.push("o.order_type=$4");
       }
       const where = clauses.join(" and ");
       const [summary, channels, payments, items] = await Promise.all([
