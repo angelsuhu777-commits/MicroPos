@@ -219,3 +219,15 @@ Stage 5 adds a Restaurant-mode reporting view backed by the organization-scoped 
 6. Switch to Retail mode. The Restaurant permission editor is hidden; existing Retail user role/permission behavior remains unchanged.
 
 Permission updates are organization-scoped, owner-only, validated against the server allowlist, saved transactionally and recorded in the audit log. No schema migration is required because membership permissions already use the organization_users JSONB column.
+
+## 18. Restaurant Phase 1G — customer token display
+
+1. Set the local organization to **Restaurant** mode and open **Takeaway & delivery**. Create a takeaway order and a delivery order, then add menu items and send their KOTs.
+2. Open **Kitchen** and move one KOT to Preparing, then Ready. Open **Token display** in another browser tab or screen. Confirm the matching token appears in the corresponding status column without showing customer names, phone numbers or delivery addresses.
+3. Create another service order without sending its KOT. Its token appears as Received. After the KOT moves to Preparing or Ready, the token display reflects the latest status on its next refresh.
+4. Mark every KOT for an order Served. Confirm the token is Completed. Close and settle an order to confirm it remains Completed for today's token history.
+5. Confirm today's tokens are ordered by token number and limited to the active store and organization-local business date. Cancelled orders are excluded.
+6. Sign in as Kitchen-permission staff and confirm Token display is available. A staff member without Kitchen permission cannot open the endpoint. Switch to Retail mode and confirm the module disappears and direct requests are rejected.
+7. Confirm the display refreshes every five seconds and pauses polling when its browser tab is hidden.
+
+The token display is read-only and shows token number, order type and preparation status only. It uses existing restaurant orders and KOT status history; no migration is required. The Retail navigation and shared sales endpoint remain unchanged.

@@ -102,6 +102,7 @@ export const api={
   sendRestaurantKot:(orderId,body)=>request("/api/restaurant/orders/"+encodeURIComponent(orderId)+"/kots",{method:"POST",body:JSON.stringify(body)}),
   cancelRestaurantOrderItem:(orderId,itemId,body)=>request("/api/restaurant/orders/"+encodeURIComponent(orderId)+"/items/"+encodeURIComponent(itemId)+"/cancel",{method:"POST",body:JSON.stringify(body)}),
   printableRestaurantKot:(id)=>request("/api/restaurant/kots/"+encodeURIComponent(id)+"/printable"),
+  restaurantTokenDisplay:()=>request("/api/restaurant/tokens/display"),
   restaurantKitchenKots:()=>request("/api/restaurant/kitchen/kots"),
   updateRestaurantKotStatus:(id,status)=>request("/api/restaurant/kitchen/kots/"+encodeURIComponent(id)+"/status",{method:"PATCH",body:JSON.stringify({status})}),
   billRestaurantOrder:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/bill",{method:"POST",body:JSON.stringify(body)}),
