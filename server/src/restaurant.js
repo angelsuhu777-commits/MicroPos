@@ -1104,37 +1104,59 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
-        // The shared sale function inserts one invoice line per input item, in input order.
-        // Read the physical insertion order so equal-priced variants never swap their labels.
+        // invoice_items has no durable line-number column. Validate the financial
+        // multiset, then pair identical lines by stable item/line IDs for cosmetic labels.
         const invoiceLines = await client.query(
           `select id,product_id,quantity,unit_price
             from invoice_items
             where invoice_id=$1
-            order by ctid
+            order by id
             for update`,
           [invoice.id]
         );
-        if (invoiceLines.rows.length !== billableItems.length) {
-          throw operationError("INVOICE_OPTION_LINE_MISSING",
-            "The invoice lines do not match the table order items.");
-        }
-        let invoiceLineIndex = 0;
+        const financialKey = (line) => [
+          String(line.product_id),
+          decimalToUnits(line.quantity).toString(),
+          decimalToUnits(line.unit_price).toString()
+        ].join(":");
+        const expectedLines = new Map();
         for (const item of itemResult.rows) {
           const quantity = Number(item.quantity) - Number(item.cancelled_quantity);
           if (quantity <= 0) continue;
-          const line = invoiceLines.rows[invoiceLineIndex++];
-          if (!line || line.product_id !== item.product_id ||
-              Number(line.quantity) !== quantity ||
-              decimalToUnits(line.unit_price) !== decimalToUnits(item.unit_price_snapshot)) {
-            throw operationError("INVOICE_OPTION_LINE_MISSING",
-              "The invoice line for a selected menu option could not be matched.");
+          const key = financialKey({
+            product_id: item.product_id,
+            quantity,
+            unit_price: item.unit_price_snapshot
+          });
+          if (!expectedLines.has(key)) expectedLines.set(key, []);
+          expectedLines.get(key).push(item);
+        }
+        const actualLines = new Map();
+        for (const line of invoiceLines.rows) {
+          const key = financialKey(line);
+          if (!actualLines.has(key)) actualLines.set(key, []);
+          actualLines.get(key).push(line);
+        }
+        const matches =
+          expectedLines.size === actualLines.size &&
+          [...expectedLines].every(([key, items]) => actualLines.get(key)?.length === items.length);
+        if (!matches) {
+          throw operationError("INVOICE_OPTION_LINE_MISSING",
+            "The invoice lines do not match the table order items.");
+        }
+        for (const [key, items] of expectedLines) {
+          const lines = actualLines.get(key);
+          items.sort((left, right) => String(left.id).localeCompare(String(right.id)));
+          lines.sort((left, right) => String(left.id).localeCompare(String(right.id)));
+          for (let index = 0; index < items.length; index++) {
+            const item = items[index];
+            const description = orderItemDescription(item);
+            if (description === item.product_name_snapshot) continue;
+            await client.query(
+              "update invoice_items set description=$2 where id=$1",
+              [lines[index].id, description]
+            );
           }
-          const description = orderItemDescription(item);
-          if (description === item.product_name_snapshot) continue;
-          await client.query(
-            "update invoice_items set description=$2 where id=$1",
-            [line.id, description]
-          );
         }
         // Zero-total invoices are already fully settled by the shared sale transaction.
         const settledAtCreation = decimalToUnits(invoice.paid_total) >= decimalToUnits(invoice.grand_total);
