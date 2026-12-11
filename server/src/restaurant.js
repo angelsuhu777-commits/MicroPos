@@ -17,6 +17,21 @@ const tableUpdateSchema = z.object({
   area: z.string().trim().min(1).max(80).optional(),
   sort_order: z.coerce.number().int().optional()
 }).refine((value) => Object.keys(value).length > 0);
+const tableMoveSchema = z.object({
+  target_table_id: uuid,
+  order_version: z.coerce.number().int().positive(),
+  source_table_version: z.coerce.number().int().positive(),
+  target_table_version: z.coerce.number().int().positive(),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const tableMergeSchema = z.object({
+  target_order_id: uuid,
+  source_order_version: z.coerce.number().int().positive(),
+  target_order_version: z.coerce.number().int().positive(),
+  source_table_version: z.coerce.number().int().positive(),
+  target_table_version: z.coerce.number().int().positive(),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
 const openOrderSchema = z.object({
   customer_id: uuid.nullable().optional(),
   idempotency_key: z.string().trim().min(8).max(200).optional()
@@ -693,6 +708,156 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           [orgId, tableId, ...keys.map((key) => body[key])]);
         await audit(client, req, "update", "restaurant_table", tableId, before, result.rows[0]);
         return result.rows[0];
+      });
+    },
+
+    async moveOpenOrder({ orgId, orderId, body, req }) {
+      const snapshot = { order_id: orderId, target_table_id: body.target_table_id,
+        order_version: body.order_version, source_table_version: body.source_table_version,
+        target_table_version: body.target_table_version };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select operation_type,request_snapshot,response_snapshot from restaurant_table_operation_requests
+            where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]);
+        if (prior.rowCount) {
+          if (prior.rows[0].operation_type !== "move" ||
+              stableJson(prior.rows[0].request_snapshot) !== stableJson(snapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "Idempotency key was used for another operation.");
+          }
+          return { ...prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const found = await client.query(
+          "select * from restaurant_orders where organization_id=$1 and id=$2", [orgId, orderId]);
+        if (!found.rowCount) throw operationError("ORDER_NOT_FOUND", "Restaurant order not found.");
+        const before = found.rows[0];
+        if (before.status !== "open" || before.order_type !== "dine_in" || !before.table_id) {
+          throw operationError("ORDER_NOT_OPEN", "Only an open dine-in order can be moved.");
+        }
+        if (before.table_id === body.target_table_id) throw operationError("SAME_TABLE", "Choose another table.");
+        const ids = [before.table_id, body.target_table_id].sort();
+        const tables = await client.query(
+          `select * from restaurant_tables where organization_id=$1 and id=any($2::uuid[])
+            and is_active=true order by id for update`, [orgId, ids]);
+        if (tables.rowCount !== 2) throw operationError("TABLE_NOT_FOUND", "Source or destination table is unavailable.");
+        const byId = new Map(tables.rows.map(row => [row.id,row]));
+        const source = byId.get(before.table_id), target = byId.get(body.target_table_id);
+        if (source.store_id !== target.store_id) throw operationError("TABLE_STORE_MISMATCH", "Tables must belong to the same store.");
+        if (Number(source.version)!==body.source_table_version || Number(target.version)!==body.target_table_version) {
+          throw operationError("VERSION_CONFLICT", "A table changed. Refresh the floor and try again.");
+        }
+        const locked = await client.query(
+          "select * from restaurant_orders where organization_id=$1 and id=$2 for update", [orgId,orderId]);
+        const order = locked.rows[0];
+        if (!order || order.status!=="open" || order.table_id!==source.id || Number(order.version)!==body.order_version) {
+          throw operationError("VERSION_CONFLICT", "The order changed. Refresh and try again.");
+        }
+        const occupied = await client.query(
+          "select id from restaurant_orders where organization_id=$1 and table_id=$2 and status in ('open','billed') for update",
+          [orgId,target.id]);
+        if (occupied.rowCount) throw operationError("TARGET_TABLE_OCCUPIED", "Destination table is not free.");
+        const changed = await client.query(
+          `update restaurant_orders set table_id=$3,version=version+1,updated_at=now()
+            where organization_id=$1 and id=$2 and version=$4 and status='open' returning *`,
+          [orgId,orderId,target.id,body.order_version]);
+        if (!changed.rowCount) throw operationError("VERSION_CONFLICT", "The order changed. Refresh and try again.");
+        const tableUpdates = await client.query(
+          `update restaurant_tables set version=version+1,updated_at=now()
+            where organization_id=$1 and id=any($2::uuid[]) returning *`, [orgId,ids]);
+        const response = { order: changed.rows[0], source_table_id: source.id, target_table_id: target.id };
+        await client.query(
+          `insert into restaurant_table_operation_requests
+            (organization_id,operation_type,idempotency_key,request_snapshot,response_snapshot,created_by)
+            values($1,'move',$2,$3::jsonb,$4::jsonb,$5)`,
+          [orgId,body.idempotency_key,JSON.stringify(snapshot),JSON.stringify(response),req.user.sub]);
+        await audit(client,req,"move_order","restaurant_order",orderId,{order:before,source_table:source},
+          {order:changed.rows[0],target_table:target});
+        for (const table of tableUpdates.rows) {
+          await audit(client,req,"move_order","restaurant_table",table.id,
+            table.id===source.id?source:target,table);
+        }
+        return response;
+      });
+    },
+
+    async mergeOpenOrders({ orgId, sourceOrderId, body, req }) {
+      const snapshot = { source_order_id:sourceOrderId,target_order_id:body.target_order_id,
+        source_order_version:body.source_order_version,target_order_version:body.target_order_version,
+        source_table_version:body.source_table_version,target_table_version:body.target_table_version };
+      return inTransaction(pool,orgId,async client=>{
+        const prior=await client.query(
+          `select operation_type,request_snapshot,response_snapshot from restaurant_table_operation_requests
+            where organization_id=$1 and idempotency_key=$2 for update`,[orgId,body.idempotency_key]);
+        if(prior.rowCount){
+          if(prior.rows[0].operation_type!=="merge"||stableJson(prior.rows[0].request_snapshot)!==stableJson(snapshot))
+            throw operationError("IDEMPOTENCY_CONFLICT","Idempotency key was used for another operation.");
+          return {...prior.rows[0].response_snapshot,idempotent:true};
+        }
+        if(sourceOrderId===body.target_order_id) throw operationError("SAME_ORDER","Choose two different orders.");
+        const orderIds=[sourceOrderId,body.target_order_id].sort();
+        const initial=await client.query(
+          "select * from restaurant_orders where organization_id=$1 and id=any($2::uuid[]) order by id",
+          [orgId,orderIds]);
+        if(initial.rowCount!==2) throw operationError("ORDER_NOT_FOUND","Source or destination order not found.");
+        const initialById=new Map(initial.rows.map(row=>[row.id,row]));
+        const sourceBefore=initialById.get(sourceOrderId),targetBefore=initialById.get(body.target_order_id);
+        if(sourceBefore.status!=="open"||targetBefore.status!=="open"||
+          sourceBefore.order_type!=="dine_in"||targetBefore.order_type!=="dine_in"||
+          !sourceBefore.table_id||!targetBefore.table_id)
+          throw operationError("ORDER_NOT_OPEN","Both orders must be open dine-in orders.");
+        if(sourceBefore.table_id===targetBefore.table_id) throw operationError("SAME_TABLE","Orders must be on different tables.");
+        const tableIds=[sourceBefore.table_id,targetBefore.table_id].sort();
+        const tableResult=await client.query(
+          `select * from restaurant_tables where organization_id=$1 and id=any($2::uuid[])
+            and is_active=true order by id for update`,[orgId,tableIds]);
+        if(tableResult.rowCount!==2) throw operationError("TABLE_NOT_FOUND","Source or destination table is unavailable.");
+        const tableMap=new Map(tableResult.rows.map(row=>[row.id,row]));
+        const sourceTable=tableMap.get(sourceBefore.table_id),targetTable=tableMap.get(targetBefore.table_id);
+        if(sourceTable.store_id!==targetTable.store_id) throw operationError("TABLE_STORE_MISMATCH","Tables must belong to the same store.");
+        if(Number(sourceTable.version)!==body.source_table_version||Number(targetTable.version)!==body.target_table_version)
+          throw operationError("VERSION_CONFLICT","A table changed. Refresh the floor and try again.");
+        const locked=await client.query(
+          `select * from restaurant_orders where organization_id=$1 and id=any($2::uuid[])
+            order by id for update`,[orgId,orderIds]);
+        const orderMap=new Map(locked.rows.map(row=>[row.id,row]));
+        const source=orderMap.get(sourceOrderId),target=orderMap.get(body.target_order_id);
+        if(locked.rowCount!==2||source.status!=="open"||target.status!=="open"||
+          source.table_id!==sourceTable.id||target.table_id!==targetTable.id||
+          Number(source.version)!==body.source_order_version||Number(target.version)!==body.target_order_version)
+          throw operationError("VERSION_CONFLICT","Both orders must remain open and unchanged.");
+        const moved=await client.query(
+          `update restaurant_order_items set order_id=$3,version=version+1,updated_at=now()
+            where organization_id=$1 and order_id=$2 returning id`,[orgId,sourceOrderId,body.target_order_id]);
+        const closed=await client.query(
+          `update restaurant_orders set status='closed',closed_at=now(),version=version+1,updated_at=now()
+            where organization_id=$1 and id=$2 and status='open' and version=$3 returning *`,
+          [orgId,sourceOrderId,body.source_order_version]);
+        if(!closed.rowCount) throw operationError("VERSION_CONFLICT","Source order changed.");
+        const changedTarget=await client.query(
+          `update restaurant_orders set version=version+1,updated_at=now()
+            where organization_id=$1 and id=$2 and status='open' and version=$3 returning *`,
+          [orgId,body.target_order_id,body.target_order_version]);
+        if(!changedTarget.rowCount) throw operationError("VERSION_CONFLICT","Destination order changed.");
+        const changedTables=await client.query(
+          `update restaurant_tables set version=version+1,updated_at=now()
+            where organization_id=$1 and id=any($2::uuid[]) returning *`,[orgId,tableIds]);
+        const response={source_order:closed.rows[0],target_order:changedTarget.rows[0],
+          moved_item_count:moved.rowCount,source_table_id:sourceTable.id,target_table_id:targetTable.id,
+          kot_history_order_id:sourceOrderId};
+        await client.query(
+          `insert into restaurant_table_operation_requests
+            (organization_id,operation_type,idempotency_key,request_snapshot,response_snapshot,created_by)
+            values($1,'merge',$2,$3::jsonb,$4::jsonb,$5)`,
+          [orgId,body.idempotency_key,JSON.stringify(snapshot),JSON.stringify(response),req.user.sub]);
+        await audit(client,req,"merge_source_order","restaurant_order",sourceOrderId,
+          {order:sourceBefore,table:sourceTable},{order:closed.rows[0],moved_item_count:moved.rowCount});
+        await audit(client,req,"merge_target_order","restaurant_order",body.target_order_id,
+          {order:targetBefore,table:targetTable},{order:changedTarget.rows[0],moved_item_count:moved.rowCount});
+        for(const table of changedTables.rows){
+          await audit(client,req,"merge_table","restaurant_table",table.id,
+            table.id===sourceTable.id?sourceTable:targetTable,table);
+        }
+        return response;
       });
     },
 
@@ -1567,6 +1732,14 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   }, true));
   router.get("/tables/:tableId/order", endpoint((req) =>
     service.currentTableOrder({ orgId: req.user.orgId, tableId: req.params.tableId })));
+  router.post("/orders/:orderId/move", endpoint((req) => {
+    const body=parseBody(tableMoveSchema,req);
+    return service.moveOpenOrder({orgId:req.user.orgId,orderId:req.params.orderId,body,req});
+  },true));
+  router.post("/orders/:sourceOrderId/merge", endpoint((req) => {
+    const body=parseBody(tableMergeSchema,req);
+    return service.mergeOpenOrders({orgId:req.user.orgId,sourceOrderId:req.params.sourceOrderId,body,req});
+  },true));
   router.get("/orders/:orderId", endpoint((req) =>
     service.getOrder({ orgId: req.user.orgId, orderId: req.params.orderId })));
   router.post("/orders/:orderId/items", endpoint((req, res) => {
