@@ -45,6 +45,28 @@ const serviceOrderSchema = z.object({
 }).refine(body => body.order_type !== "delivery" || Boolean(body.delivery_address?.trim()), {
   message: "Delivery address is required.", path: ["delivery_address"]
 });
+const reservationCreateSchema = z.object({
+  table_id: uuid.nullable().optional(),
+  customer_name: z.string().trim().min(1).max(120),
+  customer_phone: z.string().trim().min(1).max(40),
+  reservation_date: reportDate,
+  starts_at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  ends_at: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  party_size: z.coerce.number().int().min(1).max(100),
+  notes: z.string().trim().max(500).nullable().optional(),
+  idempotency_key: z.string().trim().min(8).max(200)
+}).refine(body => body.ends_at > body.starts_at, {
+  message: "End time must be later than start time.", path: ["ends_at"]
+});
+const reservationFiltersSchema = z.object({
+  reservation_date: reportDate.optional(),
+  status: z.enum(["confirmed","seated","completed","cancelled","no_show"]).optional()
+});
+const reservationStatusSchema = z.object({
+  status: z.enum(["seated","completed","cancelled","no_show"]),
+  version: z.coerce.number().int().positive()
+});
+
 const restaurantOrderFiltersSchema = z.object({
   status: z.enum(["open","billed","closed","cancelled"]).optional(),
   order_type: z.enum(["dine_in","takeaway","delivery"]).optional(),
@@ -1643,6 +1665,144 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       };
     },
 
+    async listReservations({ orgId, filters }) {
+      const values = [orgId];
+      const clauses = ["r.organization_id=$1"];
+      if (filters.reservation_date) {
+        values.push(filters.reservation_date);
+        clauses.push(`r.reservation_date=${values.length}::date`);
+      }
+      if (filters.status) {
+        values.push(filters.status);
+        clauses.push(`r.status=${values.length}`);
+      }
+      const result = await pool.query(
+        `select r.id,r.store_id,r.table_id,r.customer_name,r.customer_phone,
+          r.reservation_date,r.starts_at,r.ends_at,r.party_size,r.notes,r.status,r.version,
+          r.created_at,t.table_number,t.area
+        from restaurant_reservations r
+        left join restaurant_tables t
+          on t.organization_id=r.organization_id and t.id=r.table_id
+        where ${clauses.join(" and ")}
+        order by r.reservation_date,r.starts_at,r.created_at
+        limit 300`,
+        values
+      );
+      return { items: result.rows };
+    },
+
+    async createReservation({ orgId, userId, body, req }) {
+      const requestSnapshot = {
+        table_id: body.table_id || null,
+        customer_name: body.customer_name,
+        customer_phone: body.customer_phone,
+        reservation_date: body.reservation_date,
+        starts_at: body.starts_at,
+        ends_at: body.ends_at,
+        party_size: body.party_size,
+        notes: body.notes || null
+      };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select id,request_snapshot from restaurant_reservations
+            where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          if (stableJson(prior.rows[0].request_snapshot) !== stableJson(requestSnapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT",
+              "This reservation idempotency key was already used for a different request.");
+          }
+          const existing = await client.query(
+            `select r.*,t.table_number from restaurant_reservations r
+              left join restaurant_tables t on t.organization_id=r.organization_id and t.id=r.table_id
+              where r.organization_id=$1 and r.id=$2`,
+            [orgId, prior.rows[0].id]
+          );
+          return { reservation: existing.rows[0], idempotent: true };
+        }
+        const storeId = await activeStore(client, orgId);
+        const localTime = await client.query(
+          `select (now() at time zone coalesce(timezone,'Asia/Kolkata'))::date today,
+            (now() at time zone coalesce(timezone,'Asia/Kolkata'))::time current_time
+            from organizations where id=$1`,
+          [orgId]
+        );
+        const today = String(localTime.rows[0].today).slice(0,10);
+        const currentTime = String(localTime.rows[0].current_time).slice(0,8);
+        if (body.reservation_date < today ||
+            (body.reservation_date === today && body.starts_at <= currentTime)) {
+          throw operationError("RESERVATION_IN_PAST", "Choose a future reservation date and time.");
+        }
+        if (body.table_id) {
+          const table = await client.query(
+            `select id,capacity from restaurant_tables
+              where organization_id=$1 and store_id=$2 and id=$3 and is_active=true for update`,
+            [orgId, storeId, body.table_id]
+          );
+          if (!table.rowCount) throw operationError("TABLE_NOT_FOUND", "The selected table is not active in this store.");
+          if (Number(table.rows[0].capacity) < body.party_size) {
+            throw operationError("TABLE_CAPACITY_EXCEEDED", "The selected table cannot accommodate this party size.");
+          }
+          const overlap = await client.query(
+            `select id from restaurant_reservations
+              where organization_id=$1 and store_id=$2 and table_id=$3
+                and reservation_date=$4::date
+                and status in ('confirmed','seated')
+                and starts_at < $6::time and ends_at > $5::time
+              limit 1 for update`,
+            [orgId, storeId, body.table_id, body.reservation_date, body.starts_at, body.ends_at]
+          );
+          if (overlap.rowCount) throw operationError("RESERVATION_CONFLICT", "That table is already reserved during this time.");
+        }
+        const inserted = await client.query(
+          `insert into restaurant_reservations
+            (organization_id,store_id,table_id,customer_name,customer_phone,reservation_date,
+             starts_at,ends_at,party_size,notes,status,idempotency_key,request_snapshot,created_by)
+            values($1,$2,$3,$4,$5,$6::date,$7::time,$8::time,$9,$10,'confirmed',$11,$12::jsonb,$13)
+            returning *`,
+          [orgId,storeId,body.table_id || null,body.customer_name,body.customer_phone,
+           body.reservation_date,body.starts_at,body.ends_at,body.party_size,body.notes || null,
+           body.idempotency_key,JSON.stringify(requestSnapshot),userId]
+        );
+        await audit(client,req,"create","restaurant_reservation",inserted.rows[0].id,null,inserted.rows[0]);
+        return { reservation: inserted.rows[0], idempotent: false };
+      });
+    },
+
+    async updateReservationStatus({ orgId, reservationId, body, req }) {
+      return inTransaction(pool, orgId, async client => {
+        const selected = await client.query(
+          `select * from restaurant_reservations
+            where organization_id=$1 and id=$2 for update`,
+          [orgId,reservationId]
+        );
+        if (!selected.rowCount) throw operationError("RESERVATION_NOT_FOUND", "Reservation not found.");
+        const before = selected.rows[0];
+        if (Number(before.version) !== body.version) {
+          throw operationError("VERSION_CONFLICT", "This reservation changed in another session. Refresh and try again.");
+        }
+        const allowed = {
+          confirmed: ["seated","cancelled","no_show"],
+          seated: ["completed","cancelled"],
+          completed: [],
+          cancelled: [],
+          no_show: []
+        };
+        if (!allowed[before.status]?.includes(body.status)) {
+          throw operationError("RESERVATION_STATUS_INVALID", "That reservation status change is not allowed.");
+        }
+        const updated = await client.query(
+          `update restaurant_reservations set status=$3,version=version+1,updated_at=now()
+            where organization_id=$1 and id=$2 and version=$4 returning *`,
+          [orgId,reservationId,body.status,body.version]
+        );
+        if (!updated.rowCount) throw operationError("VERSION_CONFLICT", "This reservation changed in another session. Refresh and try again.");
+        await audit(client,req,"update","restaurant_reservation",reservationId,before,updated.rows[0]);
+        return { reservation: updated.rows[0] };
+      });
+    },
+
     async listTokenDisplay(orgId) {
       const result = await pool.query(
         `select o.id,o.token_date,o.token_number,o.order_type,o.status order_status,o.created_at,
@@ -1773,6 +1933,11 @@ function sendOperationError(res, error, fail) {
     PRODUCT_NOT_FOUND: 404,
     INSUFFICIENT_STOCK: 409,
     ORDER_NOT_FOUND: 404,
+    RESERVATION_NOT_FOUND: 404,
+    RESERVATION_IN_PAST: 400,
+    TABLE_CAPACITY_EXCEEDED: 409,
+    RESERVATION_CONFLICT: 409,
+    RESERVATION_STATUS_INVALID: 409,
     ORDER_ITEM_NOT_FOUND: 404,
     KOT_NOT_FOUND: 404,
     KOT_STATUS_TRANSITION_INVALID: 409,
@@ -1948,6 +2113,22 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   }, true));
   router.get("/orders/:orderId/invoice", endpoint((req) =>
     service.orderInvoice({ orgId: req.user.orgId, orderId: req.params.orderId })));
+  router.get("/reservations", endpoint(req => {
+    const filters = parseBody(reservationFiltersSchema, req.query);
+    return service.listReservations({ orgId: req.user.orgId, filters });
+  }));
+  router.post("/reservations", endpoint((req) => {
+    const body = parseBody(reservationCreateSchema, req);
+    return service.createReservation({
+      orgId: req.user.orgId, userId: req.user.sub, body, req
+    });
+  }, true));
+  router.patch("/reservations/:reservationId/status", endpoint(req => {
+    const body = parseBody(reservationStatusSchema, req);
+    return service.updateReservationStatus({
+      orgId: req.user.orgId, reservationId: req.params.reservationId, body, req
+    });
+  }));
   router.get("/tokens/display", endpoint((req) =>
     service.listTokenDisplay(req.user.orgId)));
   router.get("/kitchen/kots", endpoint((req) =>
