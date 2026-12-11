@@ -12,6 +12,11 @@ import {
   BUSINESS_MODE_MODULES,
   getVisibleModules
 } from "../../src/business-mode.js";
+import {
+  RESTAURANT_STAFF_PERMISSIONS,
+  validateRestaurantStaffPermissions,
+  normalizeRestaurantStaffPermissions
+} from "../src/staff-permissions.js";
 
 function readAllowedModes(source, filename) {
   const declaration = source.match(
@@ -35,6 +40,21 @@ test("server and frontend allowed business-mode lists match in source files", as
   assert.deepEqual(serverModes, ["retail", "restaurant"]);
   assert.deepEqual(frontendModes, serverModes);
   assert.deepEqual(SERVER_ALLOWED_BUSINESS_MODES, serverModes);
+});
+
+test("Restaurant staff permissions accept only unique allowlisted modules", () => {
+  assert.deepEqual(RESTAURANT_STAFF_PERMISSIONS, [
+    "billing","customers","inventory","tables","kitchen","reports"
+  ]);
+  assert.equal(validateRestaurantStaffPermissions(["billing","tables","kitchen"]), true);
+  assert.equal(validateRestaurantStaffPermissions([]), true);
+  assert.equal(validateRestaurantStaffPermissions(["unknown"]), false);
+  assert.equal(validateRestaurantStaffPermissions(["tables","tables"]), false);
+  assert.equal(validateRestaurantStaffPermissions("tables"), false);
+  assert.deepEqual(
+    normalizeRestaurantStaffPermissions(["reports","tables","invalid","tables"]),
+    ["tables","reports"]
+  );
 });
 
 test("missing and unknown organization modes safely default to retail", () => {
