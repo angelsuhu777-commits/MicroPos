@@ -1788,9 +1788,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   const service = createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema });
   router.use(auth);
   router.use((req, res, next) => {
-    const requiredPermissions = req.path.startsWith("/kitchen/")
-      ? ["tables", "kitchen"]
-      : ["tables"];
+    const requiredPermissions = req.path === "/reports"
+      ? ["reports"]
+      : req.path.startsWith("/kitchen/")
+        ? ["tables", "kitchen"]
+        : ["tables"];
     return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
   });
 
