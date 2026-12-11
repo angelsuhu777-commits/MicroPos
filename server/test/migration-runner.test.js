@@ -135,6 +135,7 @@ test("plan lists repository candidates only and does not infer pending migration
   assert.match(result.stdout, /6: 0006_restaurant_kitchen_display\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /7: 0007_restaurant_menu_variants_addons\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /8: 0008_restaurant_takeaway_delivery_orders\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /9: 0009_restaurant_table_move_merge\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });
@@ -172,7 +173,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode, restaurant, payment, kitchen, menu and takeaway migrations are discovered as versions 3 through 8", async () => {
+test("business mode, restaurant, payment, kitchen, menu, takeaway and table-operation migrations are discovered as versions 3 through 9", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );
@@ -202,8 +203,34 @@ test("business mode, restaurant, payment, kitchen, menu and takeaway migrations 
     (migration) => migration.filename === "0008_restaurant_takeaway_delivery_orders.sql"
   );
   assert.equal(takeawayMigration?.version, 8);
+  const tableOperationsMigration = migrations.find(
+    (migration) => migration.filename === "0009_restaurant_table_move_merge.sql"
+  );
+  assert.equal(tableOperationsMigration?.version, 9);
+  const tableOperationsSql = await fs.readFile(
+    new URL("../migrations/0009_restaurant_table_move_merge.sql", import.meta.url),
+    "utf8"
+  );
+  const tableOperationsChecksum = createHash("sha256")
+    .update(tableOperationsSql, "utf8")
+    .digest("hex");
+  assert.equal(tableOperationsMigration?.checksum, tableOperationsChecksum);
   assert.deepEqual(
     migrations.map((migration) => migration.version),
-    [1, 2, 3, 4, 5, 6, 7, 8]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  );
+  assert.deepEqual(
+    migrations.map((migration) => migration.filename),
+    [
+      "0001_create_supplier_payments.sql",
+      "0002_create_customer_payments.sql",
+      "0003_add_business_mode.sql",
+      "0004_restaurant_tables_orders_kots.sql",
+      "0005_restaurant_payment_idempotency.sql",
+      "0006_restaurant_kitchen_display.sql",
+      "0007_restaurant_menu_variants_addons.sql",
+      "0008_restaurant_takeaway_delivery_orders.sql",
+      "0009_restaurant_table_move_merge.sql",
+    ]
   );
 });
