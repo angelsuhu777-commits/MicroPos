@@ -204,3 +204,7 @@ The local seed adds T4-MOVE and T5-MERGE as empty walkthrough tables. These oper
 5. Open **View invoice**. Confirm the saved discount reason appears on the invoice and the payment breakdown groups collected amounts by method (for example, cash and UPI).
 6. Select **58mm** or **80mm** receipt width and choose **Print bill**. In the browser print dialog, choose the matching thermal printer/paper size if it is configured.
 7. Confirm a partial payment keeps the table occupied; after the remaining balance is collected, the table is released. Retail invoice preview and A4 print behavior remain unchanged.
+
+## 16. Restaurant Phase 1E — reporting
+
+Stage 5 adds a Restaurant-mode reporting view backed by the organization-scoped restaurant order and invoice records. Use a date range to review billed sales, order counts and average bill value; compare dine-in, takeaway and delivery; review payment methods and item sales. Open and unbilled orders are operational activity, not completed sales. Reports are read-only and do not alter invoices, payments, inventory, or the shared Retail reporting endpoint.

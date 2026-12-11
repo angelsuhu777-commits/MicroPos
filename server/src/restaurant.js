@@ -52,6 +52,15 @@ const restaurantOrderFiltersSchema = z.object({
   to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
   search: z.string().trim().max(100).optional()
 });
+const reportDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, "Use a valid calendar date.");
+const restaurantReportFiltersSchema = z.object({
+  from_date: reportDate,
+  to_date: reportDate,
+  order_type: z.enum(["dine_in","takeaway","delivery"]).optional()
+});
 const addItemSchema = z.object({
   product_id: uuid,
   quantity: positive,
@@ -410,6 +419,74 @@ export function createRestaurantAccessMiddleware({ pool, fail, requiredPermissio
 
 export function createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema }) {
   return {
+    async restaurantReports({ orgId, filters }) {
+      const values = [orgId, filters.from_date, filters.to_date];
+      const clauses = [
+        "o.organization_id=$1",
+        "o.created_at >= $2::date",
+        "o.created_at < ($3::date + interval '1 day')",
+        "o.status in ('billed','closed')",
+        "o.invoice_id is not null"
+      ];
+      if (filters.order_type) {
+        values.push(filters.order_type);
+        clauses.push("o.order_type=$4");
+      }
+      const where = clauses.join(" and ");
+      const [summary, channels, payments, items] = await Promise.all([
+        pool.query(
+          `select count(*)::int order_count,
+            coalesce(sum(i.grand_total),0)::numeric(18,4) sales_total,
+            coalesce(sum(i.paid_total),0)::numeric(18,4) paid_total,
+            coalesce(avg(i.grand_total),0)::numeric(18,4) average_bill
+          from restaurant_orders o
+          join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id
+          where ${where}`,
+          values
+        ),
+        pool.query(
+          `select o.order_type,count(*)::int order_count,
+            coalesce(sum(i.grand_total),0)::numeric(18,4) sales_total
+          from restaurant_orders o
+          join invoices i on i.organization_id=o.organization_id and i.id=o.invoice_id
+          where ${where}
+          group by o.order_type order by o.order_type`,
+          values
+        ),
+        pool.query(
+          `select p.method,count(*)::int payment_count,
+            coalesce(sum(p.amount),0)::numeric(18,4) amount
+          from payments p
+          join invoices i on i.organization_id=p.organization_id and i.id=p.invoice_id
+          join restaurant_orders o on o.organization_id=i.organization_id and o.invoice_id=i.id
+          where ${where} and p.status='paid'
+          group by p.method order by p.method`,
+          values
+        ),
+        pool.query(
+          `select ii.product_id,ii.description product_name,
+            coalesce(sum(ii.quantity),0)::numeric(18,4) quantity,
+            coalesce(sum(ii.line_total),0)::numeric(18,4) sales_total
+          from invoice_items ii
+          join invoices i on i.id=ii.invoice_id
+          join restaurant_orders o on o.organization_id=i.organization_id and o.invoice_id=i.id
+          where ${where}
+          group by ii.product_id,ii.description
+          order by sales_total desc,product_name
+          limit 20`,
+          values
+        )
+      ]);
+      return {
+        from_date: filters.from_date,
+        to_date: filters.to_date,
+        summary: summary.rows[0] || { order_count: 0, sales_total: "0", paid_total: "0", average_bill: "0" },
+        channels: channels.rows,
+        payments: payments.rows,
+        items: items.rows
+      };
+    },
+
     async listMenuOptions(orgId) {
       const products = await pool.query(
         `select p.id product_id,p.name product_name,p.selling_price,coalesce(os.version,0)::int version
@@ -1711,9 +1788,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   const service = createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema });
   router.use(auth);
   router.use((req, res, next) => {
-    const requiredPermissions = req.path.startsWith("/kitchen/")
-      ? ["tables", "kitchen"]
-      : ["tables"];
+    const requiredPermissions = req.path === "/reports"
+      ? ["reports"]
+      : req.path.startsWith("/kitchen/")
+        ? ["tables", "kitchen"]
+        : ["tables"];
     return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
   });
 
@@ -1750,6 +1829,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
       orgId: req.user.orgId, userId: req.user.sub,
       productId: req.params.productId, body, req
     });
+  }));
+  router.get("/reports", endpoint(req => {
+    const filters=parseBody(restaurantReportFiltersSchema,req.query);
+    if(filters.from_date>filters.to_date)throw operationError("VALIDATION_ERROR","From date must be on or before to date.");
+    return service.restaurantReports({orgId:req.user.orgId,filters});
   }));
   router.get("/orders", endpoint(req => {
     const filters=parseBody(restaurantOrderFiltersSchema,req.query);
