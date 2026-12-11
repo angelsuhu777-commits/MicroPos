@@ -1,6 +1,6 @@
 # PostgreSQL migrations
 
-This directory contains ten additive, versioned PostgreSQL schema migrations:
+This directory contains twelve additive, versioned PostgreSQL schema migrations:
 
 - `0001_create_supplier_payments.sql`
 - `0002_create_customer_payments.sql`
@@ -12,6 +12,8 @@ This directory contains ten additive, versioned PostgreSQL schema migrations:
 - `0008_restaurant_takeaway_delivery_orders.sql`
 - `0009_restaurant_table_move_merge.sql`
 - `0010_restaurant_bill_options.sql`
+- `0011_restaurant_reservations.sql`
+- `0012_restaurant_inventory_recipes.sql`
 
 The migration set extends an existing database baseline; it is not an initial-schema
 migration. This README does not establish, inspect, or modify the state of any

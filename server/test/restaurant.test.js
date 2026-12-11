@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
   assertItemRemovable, buildKotSnapshot, buildTokenDisplayStatus, createRestaurantAccessMiddleware,
-  createRestaurantService, nextKotNumber, resolveMenuSelection, unsentQuantity, validateEditableQuantity
+  createRestaurantService, deductRestaurantRecipeMaterials, nextKotNumber,
+  resolveMenuSelection, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
 import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
 
@@ -48,6 +49,32 @@ test("Restaurant grants owners automatically and staff only with tables permissi
   assert.equal(denied.passed, false);
   assert.equal(denied.failure.status, 403);
   assert.equal(denied.failure.code, "FORBIDDEN");
+});
+
+test("Restaurant inventory routes require inventory permission", async () => {
+  const allowed=await checkAccess("restaurant",{orgId,role:"inventory",permissions:["inventory"]},["inventory"]);
+  const denied=await checkAccess("restaurant",{orgId,role:"cashier",permissions:["tables"]},["inventory"]);
+  const retail=await checkAccess("retail",{orgId,role:"owner",permissions:[]},["inventory"]);
+  assert.equal(allowed.passed,true);
+  assert.equal(denied.passed,false);
+  assert.equal(denied.failure.code,"FORBIDDEN");
+  assert.equal(retail.passed,false);
+  assert.equal(retail.failure.code,"RESTAURANT_MODE_REQUIRED");
+});
+
+test("migration 0012 adds raw material balances, movements, recipes and idempotency", async () => {
+  const migration=await fs.readFile(new URL("../migrations/0012_restaurant_inventory_recipes.sql",import.meta.url),"utf8");
+  const schema=await fs.readFile(new URL("../../database/schema.sql",import.meta.url),"utf8");
+  for(const table of ["restaurant_raw_materials","restaurant_raw_material_balances","restaurant_raw_material_movements","restaurant_product_recipes","restaurant_product_recipe_items","restaurant_inventory_requests"]){
+    assert.match(migration,new RegExp("create table if not exists "+table,"i"));
+  }
+  assert.match(migration,/quantity_per_product numeric\(19,4\) not null check \(quantity_per_product > 0\)/i);
+  assert.match(migration,/movement_type text not null check \(movement_type in \('stock_in','recipe_deduction','adjustment'\)\)/i);
+  assert.match(migration,/unique \(organization_id,product_id\)/i);
+  assert.match(migration,/unique \(organization_id,idempotency_key\)/i);
+  assert.match(migration,/references products\(organization_id,id\)/i);
+  assert.match(migration,/references stores\(organization_id,id\)/i);
+  assert.ok(schema.includes(migration.trim()));
 });
 
 test("restaurant reports are available only in Restaurant mode", () => {
@@ -580,6 +607,7 @@ function billingQueryOrder(state) {
     if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(query)) return "order_lock";
     if (/select \* from restaurant_order_items where organization_id=\$1 and order_id=\$2 order by created_at,id for update/i.test(query)) return "order_items_lock";
     if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "bill_idempotency_check";
+    if (/from restaurant_product_recipe_items ri/i.test(query)) return "recipe_lookup";
     if (/select \* from invoices where organization_id=\$1 and id=\$2 for update/i.test(query)) return "invoice_lock";
     if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(query)) return "invoice_by_id";
     if (/select currency_code from organizations where id=\$1/i.test(query)) return "organization_currency";
@@ -642,6 +670,9 @@ function billingFixture(options = {}) {
         return { rowCount: state.items.length, rows: state.items.map(item => ({ ...item })) };
       }
       if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (/from restaurant_product_recipe_items ri/i.test(sql)) {
         return { rowCount: 0, rows: [] };
       }
       if (/select currency_code from organizations where id=\$1/i.test(sql)) {
@@ -730,6 +761,131 @@ function billingFixture(options = {}) {
   return { state, client, pool: { connect: async () => client } };
 }
 
+test("Restaurant inventory material creation and stock-in are organization-scoped, audited and idempotent", async () => {
+  const calls=[];
+  const material={id:"material-a",name:"Rice",unit_code:"kg",low_stock_threshold:"2.0000",version:1,is_active:true};
+  let quantity=0;
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/from restaurant_inventory_requests/i.test(sql))return {rowCount:0,rows:[]};
+      if(/insert into restaurant_raw_materials/i.test(sql))return {rowCount:1,rows:[material]};
+      if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-a"}]};
+      if(/select id from restaurant_raw_materials[\s\S]*lower\(trim\(name\)\)/i.test(sql))return {rowCount:0,rows:[]};
+      if(/insert into restaurant_raw_material_balances/i.test(sql)&&/on conflict/i.test(sql)){
+        quantity=params[3]===undefined?0:Number(params[3]);
+        return {rowCount:1,rows:[]};
+      }
+      if(/insert into restaurant_raw_material_balances/i.test(sql))return {rowCount:1,rows:[]};
+      if(/insert into restaurant_inventory_requests/i.test(sql))return {rowCount:1,rows:[]};
+      if(/from restaurant_raw_materials where organization_id=\$1 and id=\$2/i.test(sql))return {rowCount:1,rows:[material]};
+      if(/select quantity from restaurant_raw_material_balances/i.test(sql))return {rowCount:1,rows:[{quantity:String(quantity)}]};
+      if(/insert into restaurant_raw_material_balances/i.test(sql)) {quantity=Number(params[3]);return {rowCount:1,rows:[]};}
+      if(/insert into restaurant_raw_material_movements/i.test(sql))return {rowCount:1,rows:[{id:"movement-a",quantity:params[3]}]};
+      if(/insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected SQL: "+sql);
+    },release(){}
+  };
+  const service=createRestaurantService({pool:{connect:async()=>client}});
+  const created=await service.createRawMaterial({orgId,userId,body:{
+    name:"Rice",unit_code:"kg",low_stock_threshold:2,idempotency_key:"material-create-1"
+  },req:req()});
+  assert.equal(created.material.id,"material-a");
+  const stock=await service.stockInRawMaterial({orgId,userId,materialId:"material-a",body:{
+    quantity:10,reason:"Supplier delivery",idempotency_key:"material-stock-in-1"
+  },req:req()});
+  assert.equal(stock.quantity,10);
+  assert.ok(calls.some(call=>/insert into restaurant_raw_material_movements/.test(call.sql)));
+  assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
+  assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("Restaurant recipe save validates active organization materials and uses optimistic versioning", async () => {
+  const calls=[];
+  const recipeId="10000000-0000-4000-8000-000000000011";
+  const materialId="10000000-0000-4000-8000-000000000012";
+  let recipeVersion=0;
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/from restaurant_inventory_requests/i.test(sql))return {rowCount:0,rows:[]};
+      if(/from products where organization_id=\$1 and id=\$2/i.test(sql))return {rowCount:1,rows:[{id:productId}]};
+      if(/from restaurant_product_recipes where organization_id=\$1 and product_id=\$2 for update/i.test(sql))return recipeVersion?{rowCount:1,rows:[{id:recipeId,version:recipeVersion}]}:{rowCount:0,rows:[]};
+      if(/from restaurant_raw_materials/.test(sql))return {rowCount:1,rows:[{id:materialId}]};
+      if(/insert into restaurant_product_recipes/.test(sql))return {rowCount:1,rows:[{id:recipeId}]};
+      if(/insert into restaurant_product_recipe_items/.test(sql))return {rowCount:1,rows:[]};
+      if(/insert into restaurant_inventory_requests/.test(sql))return {rowCount:1,rows:[]};
+      if(/insert into audit_logs/.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected SQL: "+sql);
+    },release(){}
+  };
+  const service=createRestaurantService({pool:{connect:async()=>client}});
+  const result=await service.saveProductRecipe({orgId,userId,productId,body:{
+    version:0,idempotency_key:"recipe-save-0001",
+    items:[{raw_material_id:materialId,quantity_per_product:0.25}]
+  },req:req()});
+  assert.equal(result.recipe.version,1);
+  assert.equal(result.recipe.items[0].quantity_per_product,0.25);
+  assert.ok(calls.some(call=>/for update/.test(call.sql)));
+  assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
+});
+
+test("Restaurant recipe deductions aggregate per product, lock balances and record stock movements", async () => {
+  const materialId="10000000-0000-4000-8000-000000000013";
+  const materialRow={raw_material_id:materialId,material_name:"Rice",unit_code:"kg",quantity_per_product:"0.2500",product_id:productId};
+  const calls=[];
+  let quantity=2;
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(/from restaurant_product_recipe_items ri/.test(sql))return {rowCount:1,rows:[materialRow]};
+      if(/from restaurant_raw_material_balances/.test(sql))return {rowCount:1,rows:[{raw_material_id:materialId,quantity:String(quantity)}]};
+      if(/insert into restaurant_raw_material_balances/.test(sql)){quantity=Number(params[3]);return {rowCount:1,rows:[]};}
+      if(/insert into restaurant_raw_material_movements/.test(sql))return {rowCount:1,rows:[{id:"movement-recipe"}]};
+      if(/insert into audit_logs/.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected SQL: "+sql);
+    }
+  };
+  const result=await deductRestaurantRecipeMaterials(client,{
+    orgId,storeId:"store-a",billableItems:[
+      {product_id:productId,quantity:2},{product_id:productId,quantity:1}
+    ],invoiceId,userId,req:req()
+  });
+  assert.equal(result[0].quantity,0.75);
+  assert.equal(quantity,1.25);
+  assert.ok(calls.some(call=>/order by b\.raw_material_id for update/i.test(call.sql)));
+  assert.ok(calls.some(call=>/movement_type,quantity[\s\S]*'recipe_deduction'/i.test(call.sql)));
+  assert.equal(calls.filter(call=>/insert into audit_logs/.test(call.sql)).length,1);
+});
+
+test("Restaurant recipe deductions reject insufficient raw material before any stock write", async () => {
+  const materialId="10000000-0000-4000-8000-000000000013";
+  const calls=[];
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(/from restaurant_product_recipe_items ri/.test(sql))return {rowCount:1,rows:[{
+        raw_material_id:materialId,material_name:"Rice",unit_code:"kg",
+        quantity_per_product:"0.2500",product_id:productId
+      }]};
+      if(/from restaurant_raw_material_balances/.test(sql))return {rowCount:1,rows:[{raw_material_id:materialId,quantity:"0.4000"}]};
+      throw new Error("Unexpected SQL: "+sql);
+    }
+  };
+  await assert.rejects(
+    deductRestaurantRecipeMaterials(client,{
+      orgId,storeId:"store-a",billableItems:[{product_id:productId,quantity:2}],
+      invoiceId,userId,req:req()
+    }),
+    error=>error.code==="INSUFFICIENT_RAW_MATERIAL"&&error.details.available===0.4
+  );
+  assert.equal(calls.some(call=>/insert into restaurant_raw_material_balances|insert into restaurant_raw_material_movements|insert into audit_logs/.test(call.sql)),false);
+});
+
 test("billOrder rejects unsent quantities and tells the caller to send KOT first", async () => {
   const { state, pool } = billingFixture({
     items: [{
@@ -790,7 +946,7 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "invoice_restaurant_discount", "invoice_line_match",
+    "bill_idempotency_check", "organization_currency", "recipe_lookup", "invoice_restaurant_discount", "invoice_line_match",
     "order_billed", "audit", "invoice_items", "commit"
   ]);
 });

@@ -70,6 +70,27 @@ const reservationStatusSchema = z.object({
   status: z.enum(["seated","completed","cancelled","no_show"]),
   version: z.coerce.number().int().positive()
 });
+const rawMaterialCreateSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  unit_code: z.enum(["g","kg","ml","l","pcs"]),
+  low_stock_threshold: z.coerce.number().finite().nonnegative().max(999999999999999),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const rawMaterialStockInSchema = z.object({
+  quantity: z.coerce.number().finite().positive().max(999999999999999),
+  reason: z.string().trim().min(1).max(300),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const productRecipeSchema = z.object({
+  version: z.coerce.number().int().min(0),
+  idempotency_key: z.string().trim().min(8).max(200),
+  items: z.array(z.object({
+    raw_material_id: uuid,
+    quantity_per_product: z.coerce.number().finite().positive().max(999999999999999)
+  })).max(100)
+}).refine(body => new Set(body.items.map(item => item.raw_material_id)).size === body.items.length, {
+  message: "A raw material can appear only once in a recipe.", path: ["items"]
+});
 
 const restaurantOrderFiltersSchema = z.object({
   status: z.enum(["open","billed","closed","cancelled"]).optional(),
@@ -349,6 +370,101 @@ async function inTransaction(pool, orgId, callback) {
   } finally {
     client.release();
   }
+}
+
+export async function deductRestaurantRecipeMaterials(client, {
+  orgId, storeId, billableItems, invoiceId, userId, req
+}) {
+  const quantities = new Map();
+  for (const item of billableItems) {
+    if (!item.product_id || Number(item.quantity) <= 0) continue;
+    const key = item.product_id;
+    quantities.set(key, (quantities.get(key) || 0n) + decimalToUnits(item.quantity));
+  }
+  if (!quantities.size) return [];
+  const productIds = [...quantities.keys()].sort();
+  const recipes = await client.query(
+    `select p.id product_id,ri.raw_material_id,m.name material_name,m.unit_code,
+      ri.quantity_per_product
+      from restaurant_product_recipe_items ri
+      join restaurant_product_recipes r
+        on r.organization_id=ri.organization_id and r.id=ri.recipe_id
+      join products p on p.organization_id=r.organization_id and p.id=r.product_id
+      join restaurant_raw_materials m
+        on m.organization_id=ri.organization_id and m.id=ri.raw_material_id and m.is_active=true
+      where ri.organization_id=$1 and p.id=any($2::uuid[])
+      order by ri.raw_material_id,p.id`,
+    [orgId, productIds]
+  );
+  const required = new Map();
+  for (const row of recipes.rows) {
+    // Both operands use four decimal places; divide by the scale to keep the
+    // resulting ingredient quantity in NUMERIC(19,4) units (rounded half-up).
+    const amountUnits = (
+      decimalToUnits(row.quantity_per_product) * quantities.get(row.product_id) + 5000n
+    ) / 10000n;
+    const existing = required.get(row.raw_material_id);
+    if (existing) existing.quantityUnits += amountUnits;
+    else required.set(row.raw_material_id, {
+      raw_material_id: row.raw_material_id, name: row.material_name,
+      unit_code: row.unit_code, quantityUnits: amountUnits
+    });
+  }
+  const deductions = [...required.values()].sort((a,b) =>
+    String(a.raw_material_id).localeCompare(String(b.raw_material_id)));
+  if (!deductions.length) return [];
+  const ids = deductions.map(item => item.raw_material_id);
+  const balances = await client.query(
+    `select b.raw_material_id,b.quantity
+      from restaurant_raw_material_balances b
+      where b.organization_id=$1 and b.store_id=$2 and b.raw_material_id=any($3::uuid[])
+      order by b.raw_material_id for update`,
+    [orgId, storeId, ids]
+  );
+  const available = new Map(balances.rows.map(row => [row.raw_material_id, decimalToUnits(row.quantity)]));
+  for (const item of deductions) {
+    const currentUnits = available.get(item.raw_material_id) || 0n;
+    if (currentUnits < item.quantityUnits) {
+      const current = unitsToDecimal(currentUnits);
+      const requested = unitsToDecimal(item.quantityUnits);
+      throw Object.assign(operationError(
+        "INSUFFICIENT_RAW_MATERIAL",
+        "Not enough " + item.name + " to complete this bill.",
+        { raw_material_id: item.raw_material_id, material: item.name,
+          available: Number(current), requested: Number(requested), unit_code: item.unit_code }
+      ), { material: item.name, available: Number(current), requested: Number(requested), unit_code: item.unit_code });
+    }
+  }
+  for (const item of deductions) {
+    const currentUnits = available.get(item.raw_material_id) || 0n;
+    const nextUnits = currentUnits - item.quantityUnits;
+    const current = unitsToDecimal(currentUnits);
+    const next = unitsToDecimal(nextUnits);
+    const requested = unitsToDecimal(item.quantityUnits);
+    await client.query(
+      `insert into restaurant_raw_material_balances
+        (organization_id,store_id,raw_material_id,quantity)
+        values($1,$2,$3,$4)
+        on conflict(organization_id,store_id,raw_material_id)
+        do update set quantity=excluded.quantity,
+          version=restaurant_raw_material_balances.version+1,updated_at=now()`,
+      [orgId, storeId, item.raw_material_id, next]
+    );
+    await client.query(
+      `insert into restaurant_raw_material_movements
+        (organization_id,store_id,raw_material_id,movement_type,quantity,
+         reference_type,reference_id,reason,created_by)
+        values($1,$2,$3,'recipe_deduction',$4,'invoice',$5,$6,$7)`,
+      [orgId, storeId, item.raw_material_id, unitsToDecimal(-item.quantityUnits), invoiceId,
+       "Restaurant recipe deduction for invoice " + invoiceId, userId]
+    );
+    await audit(client, req, "recipe_deduction", "restaurant_raw_material",
+      item.raw_material_id, { quantity: current }, { quantity: next, invoice_id: invoiceId });
+  }
+  return deductions.map(item => ({
+    raw_material_id: item.raw_material_id, name: item.name,
+    quantity: Number(unitsToDecimal(item.quantityUnits)), unit_code: item.unit_code
+  }));
 }
 
 async function audit(client, req, action, entityType, entityId, beforeData, afterData) {
@@ -1393,6 +1509,10 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
+        const recipeDeductions = await deductRestaurantRecipeMaterials(client, {
+          orgId, storeId: order.store_id, billableItems,
+          invoiceId: invoice.id, userId: req.user.sub, req
+        });
         await client.query(
           `update invoices
              set restaurant_discount_type=$3,
@@ -1488,6 +1608,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           order: updated.rows[0],
           invoice,
           items: invoiceItems.rows,
+          recipe_deductions: recipeDeductions,
           idempotent: Boolean(created.idempotent)
         };
       });
@@ -1663,6 +1784,252 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           ...entry, amount: entry.amount.toFixed(4)
         }))
       };
+    },
+
+    async listRawMaterials(orgId) {
+      const result = await pool.query(
+        `select s.id store_id from stores s
+          where s.organization_id=$1 and s.is_active=true
+          order by s.created_at,s.id limit 1`,
+        [orgId]
+      );
+      if (!result.rowCount) throw operationError("STORE_NOT_FOUND", "Active store not found.");
+      const storeId = result.rows[0].store_id;
+      const materials = await pool.query(
+        `select m.id,m.name,m.unit_code,m.low_stock_threshold,m.version,m.is_active,
+          coalesce(b.quantity,0)::numeric(19,4) stock,
+          coalesce(b.version,0)::int balance_version,
+          coalesce(b.quantity,0)<=m.low_stock_threshold low_stock
+        from restaurant_raw_materials m
+        left join restaurant_raw_material_balances b
+          on b.organization_id=m.organization_id and b.raw_material_id=m.id and b.store_id=$2
+        where m.organization_id=$1 and m.is_active=true
+        order by m.name,m.id`,
+        [orgId, storeId]
+      );
+      return { store_id: storeId, items: materials.rows };
+    },
+
+    async createRawMaterial({ orgId, userId, body, req }) {
+      const requestSnapshot = {
+        name: body.name, unit_code: body.unit_code,
+        low_stock_threshold: Number(body.low_stock_threshold)
+      };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select request_type,request_snapshot,response_snapshot
+            from restaurant_inventory_requests where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          if (prior.rows[0].request_type !== "material_create" ||
+              stableJson(prior.rows[0].request_snapshot) !== stableJson(requestSnapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "This inventory request key was used for a different action.");
+          }
+          return { material: prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const duplicate = await client.query(
+          `select id from restaurant_raw_materials
+            where organization_id=$1 and lower(trim(name))=lower(trim($2)) for update`,
+          [orgId, body.name]
+        );
+        if (duplicate.rowCount) {
+          throw operationError("RAW_MATERIAL_DUPLICATE", "A raw material with that name already exists.");
+        }
+        const inserted = await client.query(
+          `insert into restaurant_raw_materials
+            (organization_id,name,unit_code,low_stock_threshold,created_by)
+            values($1,$2,$3,$4,$5) returning *`,
+          [orgId, body.name, body.unit_code, body.low_stock_threshold, userId]
+        );
+        const material = inserted.rows[0];
+        const storeId = await activeStore(client, orgId);
+        await client.query(
+          `insert into restaurant_raw_material_balances(organization_id,store_id,raw_material_id,quantity)
+            values($1,$2,$3,0) on conflict(organization_id,store_id,raw_material_id) do nothing`,
+          [orgId, storeId, material.id]
+        );
+        await client.query(
+          `insert into restaurant_inventory_requests
+            (organization_id,idempotency_key,request_type,request_snapshot,response_snapshot,created_by)
+            values($1,$2,'material_create',$3::jsonb,$4::jsonb,$5)`,
+          [orgId, body.idempotency_key, JSON.stringify(requestSnapshot), JSON.stringify(material), userId]
+        );
+        await audit(client, req, "create", "restaurant_raw_material", material.id, null, material);
+        return { material, idempotent: false };
+      });
+    },
+
+    async stockInRawMaterial({ orgId, userId, materialId, body, req }) {
+      const requestSnapshot = {
+        raw_material_id: materialId, quantity: Number(body.quantity), reason: body.reason
+      };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select request_type,request_snapshot,response_snapshot
+            from restaurant_inventory_requests where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          if (prior.rows[0].request_type !== "stock_in" ||
+              stableJson(prior.rows[0].request_snapshot) !== stableJson(requestSnapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "This inventory request key was used for a different action.");
+          }
+          return { ...prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const storeId = await activeStore(client, orgId);
+        const material = await client.query(
+          `select * from restaurant_raw_materials where organization_id=$1 and id=$2 and is_active=true for update`,
+          [orgId, materialId]
+        );
+        if (!material.rowCount) throw operationError("RAW_MATERIAL_NOT_FOUND", "Active raw material not found.");
+        const balance = await client.query(
+          `select quantity from restaurant_raw_material_balances
+            where organization_id=$1 and store_id=$2 and raw_material_id=$3 for update`,
+          [orgId, storeId, materialId]
+        );
+        const previousUnits = decimalToUnits(balance.rows[0]?.quantity || "0");
+        const nextUnits = previousUnits + decimalToUnits(body.quantity);
+        const previous = Number(unitsToDecimal(previousUnits));
+        const next = unitsToDecimal(nextUnits);
+        await client.query(
+          `insert into restaurant_raw_material_balances(organization_id,store_id,raw_material_id,quantity)
+            values($1,$2,$3,$4)
+            on conflict(organization_id,store_id,raw_material_id)
+            do update set quantity=excluded.quantity,version=restaurant_raw_material_balances.version+1,updated_at=now()`,
+          [orgId, storeId, materialId, next]
+        );
+        const movement = await client.query(
+          `insert into restaurant_raw_material_movements
+            (organization_id,store_id,raw_material_id,movement_type,quantity,reference_type,reason,idempotency_key,created_by)
+            values($1,$2,$3,'stock_in',$4,'stock_in',$5,$6,$7) returning *`,
+          [orgId, storeId, materialId, body.quantity, body.reason, body.idempotency_key, userId]
+        );
+        const response = { movement: movement.rows[0], quantity: next, raw_material_id: materialId };
+        await client.query(
+          `insert into restaurant_inventory_requests
+            (organization_id,idempotency_key,request_type,request_snapshot,response_snapshot,created_by)
+            values($1,$2,'stock_in',$3::jsonb,$4::jsonb,$5)`,
+          [orgId, body.idempotency_key, JSON.stringify(requestSnapshot), JSON.stringify(response), userId]
+        );
+        await audit(client, req, "stock_in", "restaurant_raw_material", materialId,
+          { quantity: previous }, { quantity: next, reason: body.reason });
+        return { ...response, quantity: Number(next), idempotent: false };
+      });
+    },
+
+    async listProductRecipes(orgId) {
+      const result = await pool.query(
+        `select p.id product_id,p.name product_name,coalesce(r.version,0)::int version,
+          coalesce(jsonb_agg(jsonb_build_object(
+            'raw_material_id',m.id,'raw_material_name',m.name,'unit_code',m.unit_code,
+            'quantity_per_product',ri.quantity_per_product
+          ) order by m.name) filter(where m.id is not null),'[]'::jsonb) items
+        from products p
+        left join restaurant_product_recipes r
+          on r.organization_id=p.organization_id and r.product_id=p.id
+        left join restaurant_product_recipe_items ri
+          on ri.organization_id=r.organization_id and ri.recipe_id=r.id
+        left join restaurant_raw_materials m
+          on m.organization_id=ri.organization_id and m.id=ri.raw_material_id and m.is_active=true
+        where p.organization_id=$1 and p.is_active=true
+        group by p.id,p.name,r.version
+        order by p.name,p.id`,
+        [orgId]
+      );
+      return { items: result.rows };
+    },
+
+    async saveProductRecipe({ orgId, userId, productId, body, req }) {
+      const requestSnapshot = {
+        product_id: productId, version: Number(body.version),
+        items: body.items.map(item => ({
+          raw_material_id: item.raw_material_id,
+          quantity_per_product: Number(item.quantity_per_product)
+        }))
+      };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select request_type,request_snapshot,response_snapshot
+            from restaurant_inventory_requests where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          if (prior.rows[0].request_type !== "recipe_save" ||
+              stableJson(prior.rows[0].request_snapshot) !== stableJson(requestSnapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "This inventory request key was used for a different action.");
+          }
+          return { recipe: prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const product = await client.query(
+          `select id from products where organization_id=$1 and id=$2 and is_active=true for update`,
+          [orgId, productId]
+        );
+        if (!product.rowCount) throw operationError("PRODUCT_NOT_FOUND", "Active menu product not found.");
+        const current = await client.query(
+          `select * from restaurant_product_recipes where organization_id=$1 and product_id=$2 for update`,
+          [orgId, productId]
+        );
+        const currentVersion = current.rowCount ? Number(current.rows[0].version) : 0;
+        if (currentVersion !== Number(body.version)) {
+          throw operationError("VERSION_CONFLICT", "Recipe changed while you were editing. Reload before saving.",
+            { current_version: currentVersion });
+        }
+        const ids = body.items.map(item => item.raw_material_id);
+        if (ids.length) {
+          const materials = await client.query(
+            `select id from restaurant_raw_materials
+              where organization_id=$1 and id=any($2::uuid[]) and is_active=true for update`,
+            [orgId, ids]
+          );
+          if (materials.rowCount !== ids.length) {
+            throw operationError("RAW_MATERIAL_NOT_FOUND", "One or more recipe ingredients are unavailable.");
+          }
+        }
+        let recipeId;
+        if (current.rowCount) {
+          recipeId = current.rows[0].id;
+          await client.query(
+            `update restaurant_product_recipes
+              set version=version+1,updated_by=$3,updated_at=now()
+              where organization_id=$1 and product_id=$2`,
+            [orgId, productId, userId]
+          );
+          await client.query(
+            `delete from restaurant_product_recipe_items where organization_id=$1 and recipe_id=$2`,
+            [orgId, recipeId]
+          );
+        } else {
+          const created = await client.query(
+            `insert into restaurant_product_recipes
+              (organization_id,product_id,created_by,updated_by)
+              values($1,$2,$3,$3) returning id`,
+            [orgId, productId, userId]
+          );
+          recipeId = created.rows[0].id;
+        }
+        for (const item of body.items) {
+          await client.query(
+            `insert into restaurant_product_recipe_items
+              (organization_id,recipe_id,raw_material_id,quantity_per_product)
+              values($1,$2,$3,$4)`,
+            [orgId, recipeId, item.raw_material_id, item.quantity_per_product]
+          );
+        }
+        const recipe = {
+          product_id: productId, version: currentVersion + 1,
+          items: body.items.map(item => ({...item}))
+        };
+        await client.query(
+          `insert into restaurant_inventory_requests
+            (organization_id,idempotency_key,request_type,request_snapshot,response_snapshot,created_by)
+            values($1,$2,'recipe_save',$3::jsonb,$4::jsonb,$5)`,
+          [orgId, body.idempotency_key, JSON.stringify(requestSnapshot), JSON.stringify(recipe), userId]
+        );
+        await audit(client, req, "update", "restaurant_product_recipe", productId,
+          current.rowCount ? { version: currentVersion } : null, recipe);
+        return { recipe, idempotent: false };
+      });
     },
 
     async listReservations({ orgId, filters }) {
@@ -1937,6 +2304,9 @@ function sendOperationError(res, error, fail) {
     CUSTOMER_NOT_FOUND: 404,
     PRODUCT_NOT_FOUND: 404,
     INSUFFICIENT_STOCK: 409,
+    RAW_MATERIAL_NOT_FOUND: 404,
+    RAW_MATERIAL_DUPLICATE: 409,
+    INSUFFICIENT_RAW_MATERIAL: 409,
     ORDER_NOT_FOUND: 404,
     RESERVATION_NOT_FOUND: 404,
     RESERVATION_IN_PAST: 400,
@@ -1968,6 +2338,9 @@ function sendOperationError(res, error, fail) {
   };
   const code = error.code || "RESTAURANT_OPERATION_FAILED";
   const message = error.message || "Restaurant operation failed.";
+  if (code === "INSUFFICIENT_RAW_MATERIAL") {
+    return fail(res, 409, code, message, error.details);
+  }
   if (code === "INSUFFICIENT_STOCK") {
     return fail(res, 409, "INSUFFICIENT_STOCK",
       "Not enough stock for " + error.product + ".",
@@ -1980,6 +2353,9 @@ function sendOperationError(res, error, fail) {
     }
     if (constraint.includes("idempotency")) {
       return fail(res, 409, "IDEMPOTENCY_CONFLICT", "This idempotency key has already been used for a different request.");
+    }
+    if (constraint === "ux_restaurant_raw_materials_org_name") {
+      return fail(res, 409, "RAW_MATERIAL_DUPLICATE", "A raw material with that name already exists.");
     }
     if (constraint.includes("table_number")) {
       return fail(res, 409, "DUPLICATE_TABLE", "A table with that number already exists in this store.");
@@ -2002,9 +2378,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   router.use((req, res, next) => {
     const requiredPermissions = req.path === "/reports"
       ? ["reports"]
-      : req.path.startsWith("/kitchen/") || req.path.startsWith("/tokens/")
-        ? ["tables", "kitchen"]
-        : ["tables"];
+      : req.path.startsWith("/inventory/")
+        ? ["inventory"]
+        : req.path.startsWith("/kitchen/") || req.path.startsWith("/tokens/")
+          ? ["tables", "kitchen"]
+          : ["tables"];
     return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
   });
 
@@ -2038,6 +2416,30 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   router.put("/menu-options/:productId", ownerOnly, endpoint((req, res) => {
     const body = parseBody(menuOptionSetSchema, req);
     return service.saveMenuOptions({
+      orgId: req.user.orgId, userId: req.user.sub,
+      productId: req.params.productId, body, req
+    });
+  }));
+  router.get("/inventory/materials", endpoint(req =>
+    service.listRawMaterials(req.user.orgId)));
+  router.post("/inventory/materials", endpoint(req => {
+    const body = parseBody(rawMaterialCreateSchema, req);
+    return service.createRawMaterial({
+      orgId: req.user.orgId, userId: req.user.sub, body, req
+    });
+  }, true));
+  router.post("/inventory/materials/:materialId/stock-in", endpoint(req => {
+    const body = parseBody(rawMaterialStockInSchema, req);
+    return service.stockInRawMaterial({
+      orgId: req.user.orgId, userId: req.user.sub,
+      materialId: req.params.materialId, body, req
+    }, true);
+  }));
+  router.get("/inventory/recipes", endpoint(req =>
+    service.listProductRecipes(req.user.orgId)));
+  router.put("/inventory/recipes/:productId", endpoint(req => {
+    const body = parseBody(productRecipeSchema, req);
+    return service.saveProductRecipe({
       orgId: req.user.orgId, userId: req.user.sub,
       productId: req.params.productId, body, req
     });
