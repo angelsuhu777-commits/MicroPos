@@ -674,3 +674,24 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .token-display-empty{font-size:11px;color:var(--muted);text-align:center;padding:30px 8px}
 @media(max-width:1000px){.token-display-columns{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.token-display-banner{grid-template-columns:repeat(2,minmax(0,1fr))}.token-display-banner>div:last-child{grid-column:1/-1}.token-display-columns{grid-template-columns:1fr}.token-display-banner strong{font-size:25px}}
+
+.reservation-toolbar{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.reservation-toolbar h3{margin:0 0 12px}
+.reservation-filters{display:flex;gap:12px;align-items:flex-end}
+.reservation-filters .field{min-width:150px}
+.restaurant-reservation-list{display:flex;flex-direction:column;gap:0}
+.reservation-row{display:grid;grid-template-columns:90px minmax(180px,1fr) auto;gap:16px;align-items:center;padding:15px 4px;border-bottom:1px solid var(--line)}
+.reservation-row:last-child{border-bottom:0}
+.reservation-time{display:flex;flex-direction:column;gap:3px}
+.reservation-time strong{font-size:17px;color:var(--text)}
+.reservation-time span,.reservation-guest small{font-size:11px;color:var(--muted)}
+.reservation-guest{display:flex;flex-direction:column;gap:4px;min-width:0}
+.reservation-guest>strong{font-size:13px}
+.reservation-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.reservation-pill{display:inline-flex;align-items:center;padding:5px 9px;border-radius:20px;background:#edf2f8;color:#536176;font-size:10px;font-weight:800;text-transform:capitalize}
+.reservation-pill.status-confirmed{background:#eaf2ff;color:#235bde}
+.reservation-pill.status-seated{background:#fff3dc;color:#99600c}
+.reservation-pill.status-completed{background:#e8f7ef;color:#16845c}
+.reservation-pill.status-cancelled,.reservation-pill.status-no_show{background:#f1f2f5;color:#70798a}
+.text-button{border:0;background:transparent;color:var(--danger,#b42318);font-size:11px;font-weight:700;cursor:pointer;padding:7px}
+@media(max-width:700px){.reservation-toolbar{align-items:stretch}.reservation-filters{width:100%;flex-wrap:wrap}.reservation-filters .field{flex:1;min-width:130px}.reservation-row{grid-template-columns:68px minmax(0,1fr);gap:10px}.reservation-status{grid-column:1/-1;justify-content:flex-start;padding-left:78px}}
