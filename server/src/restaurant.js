@@ -372,7 +372,7 @@ async function inTransaction(pool, orgId, callback) {
   }
 }
 
-async function deductRestaurantRecipeMaterials(client, {
+export async function deductRestaurantRecipeMaterials(client, {
   orgId, storeId, billableItems, invoiceId, userId, req
 }) {
   const quantities = new Map();
