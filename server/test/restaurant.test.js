@@ -69,6 +69,47 @@ test("restaurant reports are available only in Restaurant mode", () => {
   assert.ok(retail.includes("reports"));
 });
 
+test("restaurant report access requires the reports permission", async () => {
+  const middleware = createRestaurantAccessMiddleware({
+    requiredPermissions: ["reports"],
+    pool: { async query() { return { rowCount: 1, rows: [{ business_mode: "restaurant" }] }; } },
+    fail(_res, status, code) { throw Object.assign(new Error(code), { status, code }); }
+  });
+  let allowed = false;
+  await middleware({ user: { orgId, role: "cashier", permissions: ["tables"] } }, {}, () => { allowed = true; });
+  assert.equal(allowed, false);
+  await middleware({ user: { orgId, role: "cashier", permissions: ["reports"] } }, {}, () => { allowed = true; });
+  assert.equal(allowed, true);
+});
+
+test("restaurantReports scopes all read-only report queries to organization and selected dates", async () => {
+  const calls = [];
+  const pool = { async query(sql, values) {
+    calls.push({ sql, values });
+    if (/select count\(\*\)::int order_count/i.test(sql)) return { rowCount: 1, rows: [{ order_count: 2, sales_total: "150.0000", paid_total: "100.0000", average_bill: "75.0000" }] };
+    if (/group by o.order_type/i.test(sql)) return { rowCount: 2, rows: [{ order_type: "dine_in", order_count: 1, sales_total: "100.0000" }, { order_type: "takeaway", order_count: 1, sales_total: "50.0000" }] };
+    if (/group by p.method/i.test(sql)) return { rowCount: 2, rows: [{ method: "cash", payment_count: 1, amount: "70.0000" }, { method: "upi", payment_count: 1, amount: "30.0000" }] };
+    if (/from invoice_items ii/i.test(sql)) return { rowCount: 1, rows: [{ product_id: productId, product_name: "Tea", quantity: "3.0000", sales_total: "75.0000" }] };
+    throw new Error("Unexpected report query: " + sql);
+  }};
+  const result = await createRestaurantService({ pool }).restaurantReports({
+    orgId, filters: { from_date: "2026-12-01", to_date: "2026-12-11", order_type: "dine_in" }
+  });
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.match(call.sql, /o\.organization_id=\$1/);
+    assert.match(call.sql, /o\.created_at >= \$2::date/);
+    assert.match(call.sql, /o\.created_at < \(\$3::date \+ interval '1 day'\)/);
+    assert.deepEqual(call.values, [orgId, "2026-12-01", "2026-12-11", "dine_in"]);
+    assert.doesNotMatch(call.sql, /^\s*(insert|update|delete|alter|drop)\b/i);
+  }
+  assert.equal(result.summary.order_count, 2);
+  assert.equal(result.channels.length, 2);
+  assert.equal(result.payments.length, 2);
+  assert.equal(result.items[0].product_name, "Tea");
+  assert.equal(result.from_date, "2026-12-01");
+});
+
 test("unsent quantity, editable total and sent-item removal rules are consistent", () => {
   assert.equal(unsentQuantity({ quantity: 6, sent_quantity: 2, cancelled_quantity: 1 }), 4);
   assert.equal(validateEditableQuantity({ quantity: 5, sent_quantity: 2 }, 3), 3);
