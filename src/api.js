@@ -93,6 +93,7 @@ export const api={
   mergeRestaurantOrders:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/merge",{method:"POST",body:JSON.stringify(body)}),
   restaurantOrder:(id)=>request("/api/restaurant/orders/"+encodeURIComponent(id)),
   restaurantOrders:filters=>{const params=new URLSearchParams(Object.entries(filters||{}).filter(([,value])=>value!==""&&value!=null));const query=params.toString();return request("/api/restaurant/orders"+(query?"?"+query:""));},
+  restaurantReports:filters=>{const params=new URLSearchParams(Object.entries(filters||{}).filter(([,value])=>value!==""&&value!=null));return request("/api/restaurant/reports?"+params.toString());},
   createRestaurantOrder:body=>request("/api/restaurant/orders",{method:"POST",body:JSON.stringify(body)}),
   addRestaurantOrderItem:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/items",{method:"POST",body:JSON.stringify(body)}),
   updateRestaurantOrderItem:(orderId,itemId,body)=>request("/api/restaurant/orders/"+encodeURIComponent(orderId)+"/items/"+encodeURIComponent(itemId),{method:"PATCH",body:JSON.stringify(body)}),
