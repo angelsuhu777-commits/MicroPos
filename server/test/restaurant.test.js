@@ -607,6 +607,7 @@ function billingQueryOrder(state) {
     if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(query)) return "order_lock";
     if (/select \* from restaurant_order_items where organization_id=\$1 and order_id=\$2 order by created_at,id for update/i.test(query)) return "order_items_lock";
     if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "bill_idempotency_check";
+    if (/from restaurant_product_recipe_items ri/i.test(query)) return "recipe_lookup";
     if (/select \* from invoices where organization_id=\$1 and id=\$2 for update/i.test(query)) return "invoice_lock";
     if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(query)) return "invoice_by_id";
     if (/select currency_code from organizations where id=\$1/i.test(query)) return "organization_currency";
@@ -773,7 +774,10 @@ test("Restaurant inventory material creation and stock-in are organization-scope
       if(/insert into restaurant_raw_materials/i.test(sql))return {rowCount:1,rows:[material]};
       if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-a"}]};
       if(/select id from restaurant_raw_materials[\s\S]*lower\(trim\(name\)\)/i.test(sql))return {rowCount:0,rows:[]};
-      if(/insert into restaurant_raw_material_balances/i.test(sql)&&/on conflict/i.test(sql)){quantity=Number(params[3]);return {rowCount:1,rows:[]};}
+      if(/insert into restaurant_raw_material_balances/i.test(sql)&&/on conflict/i.test(sql)){
+        quantity=sql.includes("values($1,$2,$3,0)")?0:Number(params[3]);
+        return {rowCount:1,rows:[]};
+      }
       if(/insert into restaurant_raw_material_balances/i.test(sql))return {rowCount:1,rows:[]};
       if(/insert into restaurant_inventory_requests/i.test(sql))return {rowCount:1,rows:[]};
       if(/from restaurant_raw_materials where organization_id=\$1 and id=\$2/i.test(sql))return {rowCount:1,rows:[material]};
@@ -942,7 +946,7 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "invoice_restaurant_discount", "invoice_line_match",
+    "bill_idempotency_check", "organization_currency", "recipe_lookup", "invoice_restaurant_discount", "invoice_line_match",
     "order_billed", "audit", "invoice_items", "commit"
   ]);
 });
