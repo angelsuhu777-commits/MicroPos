@@ -671,6 +671,9 @@ function billingFixture(options = {}) {
       if (/select id from invoices where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
         return { rowCount: 0, rows: [] };
       }
+      if (/from restaurant_product_recipe_items ri/i.test(sql)) {
+        return { rowCount: 0, rows: [] };
+      }
       if (/select currency_code from organizations where id=\$1/i.test(sql)) {
         return { rowCount: 1, rows: [{ currency_code: "INR" }] };
       }
