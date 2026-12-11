@@ -455,3 +455,213 @@ BEGIN
   END IF;
 END;
 $migration$;
+
+-- Restaurant Phase 1: product variants, add-on groups and immutable order snapshots.
+-- Safe to apply repeatedly. Existing restaurant and Retail billing tables remain additive.
+
+CREATE TABLE IF NOT EXISTS restaurant_product_option_sets (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  product_id uuid NOT NULL,
+  version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+  created_by uuid NOT NULL,
+  updated_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id),
+  UNIQUE (organization_id, product_id),
+  FOREIGN KEY (organization_id, product_id)
+    REFERENCES products(organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, created_by)
+    REFERENCES organization_users(organization_id, user_id) ON DELETE RESTRICT,
+  FOREIGN KEY (organization_id, updated_by)
+    REFERENCES organization_users(organization_id, user_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS restaurant_product_variants (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  option_set_id uuid NOT NULL,
+  product_id uuid NOT NULL,
+  name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  price numeric(19,4) NOT NULL CHECK (price >= 0),
+  sort_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id),
+  UNIQUE (organization_id, option_set_id, name),
+  FOREIGN KEY (organization_id, option_set_id)
+    REFERENCES restaurant_product_option_sets(organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, product_id)
+    REFERENCES products(organization_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_restaurant_product_variants_product
+  ON restaurant_product_variants(organization_id, product_id, is_active, sort_order);
+
+CREATE TABLE IF NOT EXISTS restaurant_product_addon_groups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  option_set_id uuid NOT NULL,
+  product_id uuid NOT NULL,
+  name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  min_selections integer NOT NULL DEFAULT 0 CHECK (min_selections BETWEEN 0 AND 50),
+  max_selections integer NOT NULL DEFAULT 1 CHECK (max_selections BETWEEN min_selections AND 50),
+  sort_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id),
+  UNIQUE (organization_id, option_set_id, name),
+  FOREIGN KEY (organization_id, option_set_id)
+    REFERENCES restaurant_product_option_sets(organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, product_id)
+    REFERENCES products(organization_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_restaurant_product_addon_groups_product
+  ON restaurant_product_addon_groups(organization_id, product_id, is_active, sort_order);
+
+CREATE TABLE IF NOT EXISTS restaurant_product_addons (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  addon_group_id uuid NOT NULL,
+  product_id uuid NOT NULL,
+  name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  price numeric(19,4) NOT NULL DEFAULT 0 CHECK (price >= 0),
+  sort_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id),
+  UNIQUE (organization_id, addon_group_id, name),
+  FOREIGN KEY (organization_id, addon_group_id)
+    REFERENCES restaurant_product_addon_groups(organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, product_id)
+    REFERENCES products(organization_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_restaurant_product_addons_group
+  ON restaurant_product_addons(organization_id, addon_group_id, is_active, sort_order);
+
+CREATE TABLE IF NOT EXISTS restaurant_product_option_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  product_id uuid NOT NULL,
+  idempotency_key text NOT NULL,
+  request_snapshot jsonb NOT NULL,
+  response_snapshot jsonb NOT NULL,
+  created_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id),
+  UNIQUE (organization_id, idempotency_key),
+  FOREIGN KEY (organization_id, product_id)
+    REFERENCES products(organization_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (organization_id, created_by)
+    REFERENCES organization_users(organization_id, user_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_restaurant_product_option_requests_product
+  ON restaurant_product_option_requests(organization_id, product_id, created_at DESC);
+
+ALTER TABLE restaurant_order_items
+  ADD COLUMN IF NOT EXISTS variant_id uuid;
+
+ALTER TABLE restaurant_order_items
+  ADD COLUMN IF NOT EXISTS variant_snapshot jsonb;
+
+ALTER TABLE restaurant_order_items
+  ADD COLUMN IF NOT EXISTS addons_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+-- Restaurant Phase 1B: takeaway and delivery orders with per-store daily tokens.
+-- Existing dine-in orders retain their table and receive the dine_in default.
+
+ALTER TABLE restaurant_orders
+  ALTER COLUMN table_id DROP NOT NULL;
+
+ALTER TABLE restaurant_kots
+  ALTER COLUMN table_id DROP NOT NULL;
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS order_type text NOT NULL DEFAULT 'dine_in';
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS customer_name text;
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS customer_phone text;
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS delivery_address text;
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS token_date date;
+
+ALTER TABLE restaurant_orders
+  ADD COLUMN IF NOT EXISTS token_number integer;
+
+DO $migration$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'restaurant_orders_order_type_check'
+      AND conrelid = 'restaurant_orders'::regclass
+  ) THEN
+    ALTER TABLE restaurant_orders
+      ADD CONSTRAINT restaurant_orders_order_type_check
+      CHECK (order_type IN ('dine_in','takeaway','delivery'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'restaurant_orders_service_fields_check'
+      AND conrelid = 'restaurant_orders'::regclass
+  ) THEN
+    ALTER TABLE restaurant_orders
+      ADD CONSTRAINT restaurant_orders_service_fields_check
+      CHECK (
+        (
+          order_type = 'dine_in'
+          AND table_id IS NOT NULL
+          AND token_date IS NULL
+          AND token_number IS NULL
+        )
+        OR
+        (
+          order_type IN ('takeaway','delivery')
+          AND table_id IS NULL
+          AND customer_name IS NOT NULL
+          AND char_length(trim(customer_name)) > 0
+          AND customer_phone IS NOT NULL
+          AND char_length(trim(customer_phone)) > 0
+          AND token_date IS NOT NULL
+          AND token_number IS NOT NULL
+          AND token_number > 0
+          AND (order_type <> 'delivery' OR char_length(trim(coalesce(delivery_address,''))) > 0)
+        )
+      );
+  END IF;
+END;
+$migration$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_stores_org_id_id
+  ON stores(organization_id,id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_restaurant_orders_store_daily_token
+  ON restaurant_orders(organization_id,store_id,token_date,token_number)
+  WHERE token_number IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_restaurant_orders_store_type_status
+  ON restaurant_orders(organization_id,store_id,order_type,status,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS restaurant_daily_tokens (
+  organization_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  token_date date NOT NULL,
+  last_token integer NOT NULL DEFAULT 0 CHECK (last_token >= 0),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (organization_id,store_id,token_date),
+  FOREIGN KEY (organization_id,store_id)
+    REFERENCES stores(organization_id,id) ON DELETE CASCADE
+);

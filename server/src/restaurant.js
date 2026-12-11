@@ -21,11 +21,55 @@ const openOrderSchema = z.object({
   customer_id: uuid.nullable().optional(),
   idempotency_key: z.string().trim().min(8).max(200).optional()
 });
+const serviceOrderSchema = z.object({
+  order_type: z.enum(["takeaway","delivery"]),
+  customer_name: z.string().trim().min(1).max(120),
+  customer_phone: z.string().trim().min(1).max(40),
+  delivery_address: z.string().trim().max(500).nullable().optional(),
+  idempotency_key: z.string().trim().min(8).max(200)
+}).refine(body => body.order_type !== "delivery" || Boolean(body.delivery_address?.trim()), {
+  message: "Delivery address is required.", path: ["delivery_address"]
+});
+const restaurantOrderFiltersSchema = z.object({
+  status: z.enum(["open","billed","closed","cancelled"]).optional(),
+  order_type: z.enum(["dine_in","takeaway","delivery"]).optional(),
+  from_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+  to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+  search: z.string().trim().max(100).optional()
+});
 const addItemSchema = z.object({
   product_id: uuid,
   quantity: positive,
+  variant_id: uuid.nullable().optional(),
+  addon_ids: z.array(uuid).max(100).optional().default([]),
   note: z.string().trim().max(500).nullable().optional(),
   idempotency_key: z.string().trim().min(8).max(200).optional()
+});
+const menuOptionSetSchema = z.object({
+  version: z.coerce.number().int().min(0),
+  idempotency_key: z.string().trim().min(8).max(200),
+  variants: z.array(z.object({
+    id: uuid.optional(),
+    name: z.string().trim().min(1).max(80),
+    price: z.coerce.number().finite().nonnegative().max(999999999999999),
+    sort_order: z.coerce.number().int().default(0)
+  })).max(50),
+  addon_groups: z.array(z.object({
+    id: uuid.optional(),
+    name: z.string().trim().min(1).max(80),
+    min_selections: z.coerce.number().int().min(0).max(50).default(0),
+    max_selections: z.coerce.number().int().min(0).max(50).default(0),
+    sort_order: z.coerce.number().int().default(0),
+    addons: z.array(z.object({
+      id: uuid.optional(),
+      name: z.string().trim().min(1).max(80),
+      price: z.coerce.number().finite().nonnegative().max(999999999999999),
+      sort_order: z.coerce.number().int().default(0)
+    })).max(50)
+  }).refine(group =>
+    group.min_selections <= group.max_selections &&
+    group.max_selections <= group.addons.length
+  )).max(20)
 });
 const updateItemSchema = z.object({
   quantity: positive.optional(),
@@ -94,6 +138,10 @@ export function buildKotSnapshot({ kotNumber, kotType = "items", order, table, i
     kot_number: String(kotNumber).padStart(3, "0"),
     kot_type: kotType,
     order_id: order.id,
+    order_type: order.order_type || "dine_in",
+    token_number: order.token_number || null,
+    customer_name: order.customer_name || null,
+    customer_phone: order.customer_phone || null,
     table_number: table.table_number,
     table_area: table.area || "Main",
     created_at: new Date().toISOString(),
@@ -102,8 +150,122 @@ export function buildKotSnapshot({ kotNumber, kotType = "items", order, table, i
       order_item_id: item.id,
       product_id: item.product_id,
       name: item.product_name_snapshot,
+      variant: item.variant_snapshot || null,
+      addons: Array.isArray(item.addons_snapshot) ? item.addons_snapshot : [],
+      unit_price: Number(item.unit_price_snapshot || 0),
       quantity: Number(item.quantity),
       note: item.note || null
+    }))
+  };
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableValue(value[key])]));
+  }
+  return value;
+}
+
+function stableJson(value) {
+  return JSON.stringify(stableValue(value));
+}
+
+export function resolveMenuSelection({
+  product, variants = [], addonGroups = [], addons = [], variantId = null, addonIds = []
+}) {
+  const selectedIds = Array.isArray(addonIds) ? addonIds : [];
+  if (new Set(selectedIds).size !== selectedIds.length) {
+    throw operationError("ADDON_SELECTION_INVALID", "An add-on cannot be selected more than once.");
+  }
+  let variant = null;
+  if (variants.length) {
+    variant = variants.find(entry => entry.id === variantId) || null;
+    if (!variant) throw operationError("VARIANT_REQUIRED", "Choose an available product variant.");
+  } else if (variantId) {
+    throw operationError("VARIANT_NOT_FOUND", "The selected product variant is no longer available.");
+  }
+  if (selectedIds.length !== addons.length) {
+    throw operationError("ADDON_SELECTION_INVALID", "One or more selected add-ons are unavailable for this product.");
+  }
+  for (const group of addonGroups) {
+    const count = addons.filter(entry => entry.addon_group_id === group.id).length;
+    if (count < Number(group.min_selections) || count > Number(group.max_selections)) {
+      throw operationError("ADDON_SELECTION_INVALID",
+        "Select between " + group.min_selections + " and " + group.max_selections + " add-ons for " + group.name + ".",
+        { group_id: group.id, minimum: Number(group.min_selections), maximum: Number(group.max_selections), selected: count });
+    }
+  }
+  if (addons.some(entry => !addonGroups.some(group => group.id === entry.addon_group_id))) {
+    throw operationError("ADDON_SELECTION_INVALID", "An add-on belongs to an unavailable selection group.");
+  }
+  const totalUnits = decimalToUnits(variant ? variant.price : product.selling_price) +
+    addons.reduce((sum, addon) => sum + decimalToUnits(addon.price), 0n);
+  return {
+    variantId: variant ? variant.id : null,
+    variantSnapshot: variant ? {
+      id: variant.id,
+      name: variant.name,
+      price: unitsToDecimal(decimalToUnits(variant.price))
+    } : null,
+    addonsSnapshot: addons.map(addon => ({
+      id: addon.id,
+      addon_group_id: addon.addon_group_id,
+      group_name: addon.group_name,
+      name: addon.name,
+      price: unitsToDecimal(decimalToUnits(addon.price))
+    })),
+    unitPrice: unitsToDecimal(totalUnits)
+  };
+}
+
+function orderItemDescription(item) {
+  const parts = [item.product_name_snapshot];
+  if (item.variant_snapshot && item.variant_snapshot.name) parts.push(item.variant_snapshot.name);
+  const addons = Array.isArray(item.addons_snapshot) ? item.addons_snapshot : [];
+  if (addons.length) {
+    parts.push("Add-ons: " + addons.map(addon =>
+      addon.group_name ? addon.group_name + " · " + addon.name : addon.name
+    ).join(", "));
+  }
+  return parts.join(" — ");
+}
+
+async function loadMenuOptionSet(queryable, orgId, productId) {
+  const optionSet = await queryable.query(
+    `select id,version from restaurant_product_option_sets where organization_id=$1 and product_id=$2`,
+    [orgId, productId]
+  );
+  if (!optionSet.rowCount) return { product_id: productId, version: 0, variants: [], addon_groups: [] };
+  const [variants, groups, addons] = await Promise.all([
+    queryable.query(
+      `select id,name,price,sort_order from restaurant_product_variants
+        where organization_id=$1 and product_id=$2 and is_active=true
+        order by sort_order,name`,
+      [orgId, productId]
+    ),
+    queryable.query(
+      `select id,name,min_selections,max_selections,sort_order
+        from restaurant_product_addon_groups
+        where organization_id=$1 and product_id=$2 and is_active=true
+        order by sort_order,name`,
+      [orgId, productId]
+    ),
+    queryable.query(
+      `select id,addon_group_id,name,price,sort_order
+        from restaurant_product_addons
+        where organization_id=$1 and product_id=$2 and is_active=true
+        order by sort_order,name`,
+      [orgId, productId]
+    )
+  ]);
+  return {
+    product_id: productId,
+    version: Number(optionSet.rows[0].version),
+    variants: variants.rows,
+    addon_groups: groups.rows.map(group => ({
+      ...group,
+      addons: addons.rows.filter(addon => addon.addon_group_id === group.id)
     }))
   };
 }
@@ -176,11 +338,11 @@ async function lockOpenOrder(client, orgId, orderId) {
 
 async function loadOrder(pool, orgId, orderId) {
   const orderResult = await pool.query(
-    `select o.*,t.table_number,t.area,t.capacity,coalesce(c.name,'Walk-in customer') customer_name,
+    `select o.*,t.table_number,t.area,t.capacity,coalesce(o.customer_name,c.name,'Walk-in customer') customer_name,
       inv.invoice_number,inv.status invoice_status,inv.grand_total invoice_grand_total,inv.paid_total invoice_paid_total,
       inv.tax_total invoice_tax_total,inv.discount_total invoice_discount_total,inv.subtotal invoice_subtotal,inv.tax_snapshot invoice_tax_snapshot
     from restaurant_orders o
-    join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
+    left join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
     left join customers c on c.organization_id=o.organization_id and c.id=o.customer_id
     left join invoices inv on inv.organization_id=o.organization_id and inv.id=o.invoice_id
     where o.organization_id=$1 and o.id=$2`,
@@ -228,6 +390,259 @@ export function createRestaurantAccessMiddleware({ pool, fail, requiredPermissio
 
 export function createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema }) {
   return {
+    async listMenuOptions(orgId) {
+      const products = await pool.query(
+        `select p.id product_id,p.name product_name,p.selling_price,coalesce(os.version,0)::int version
+          from products p
+          left join restaurant_product_option_sets os
+            on os.organization_id=p.organization_id and os.product_id=p.id
+          where p.organization_id=$1 and p.is_active=true
+          order by p.name,p.id`,
+        [orgId]
+      );
+      if (!products.rowCount) return { items: [] };
+      const productIds = products.rows.map(product => product.product_id);
+      const [variants, groups, addons] = await Promise.all([
+        pool.query(
+          `select id,product_id,name,price,sort_order from restaurant_product_variants
+            where organization_id=$1 and product_id=any($2::uuid[]) and is_active=true
+            order by sort_order,name`,
+          [orgId, productIds]
+        ),
+        pool.query(
+          `select id,product_id,name,min_selections,max_selections,sort_order
+            from restaurant_product_addon_groups
+            where organization_id=$1 and product_id=any($2::uuid[]) and is_active=true
+            order by sort_order,name`,
+          [orgId, productIds]
+        ),
+        pool.query(
+          `select id,product_id,addon_group_id,name,price,sort_order from restaurant_product_addons
+            where organization_id=$1 and product_id=any($2::uuid[]) and is_active=true
+            order by sort_order,name`,
+          [orgId, productIds]
+        )
+      ]);
+      return {
+        items: products.rows.map(product => ({
+          ...product,
+          variants: variants.rows.filter(variant => variant.product_id === product.product_id),
+          addon_groups: groups.rows
+            .filter(group => group.product_id === product.product_id)
+            .map(group => ({
+              ...group,
+              addons: addons.rows.filter(addon => addon.addon_group_id === group.id)
+            }))
+        }))
+      };
+    },
+
+    async saveMenuOptions({ orgId, userId, productId, body, req }) {
+      const requestSnapshot = {
+        version: Number(body.version),
+        variants: body.variants,
+        addon_groups: body.addon_groups
+      };
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select product_id,request_snapshot,response_snapshot
+            from restaurant_product_option_requests
+            where organization_id=$1 and idempotency_key=$2
+            for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          if (prior.rows[0].product_id !== productId ||
+              stableJson(prior.rows[0].request_snapshot) !== stableJson(requestSnapshot)) {
+            throw operationError("IDEMPOTENCY_CONFLICT",
+              "This menu option idempotency key was already used for a different change.");
+          }
+          return { option_set: prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const product = await client.query(
+          `select id from products
+            where organization_id=$1 and id=$2 and is_active=true
+            for update`,
+          [orgId, productId]
+        );
+        if (!product.rowCount) throw operationError("PRODUCT_NOT_FOUND", "Active menu product not found.");
+        const current = await client.query(
+          `select * from restaurant_product_option_sets
+            where organization_id=$1 and product_id=$2
+            for update`,
+          [orgId, productId]
+        );
+        const currentVersion = current.rowCount ? Number(current.rows[0].version) : 0;
+        if (currentVersion !== Number(body.version)) {
+          throw operationError("VERSION_CONFLICT",
+            "Menu options changed while you were editing. Reload before saving.",
+            { current_version: currentVersion });
+        }
+        const before = current.rowCount ? await loadMenuOptionSet(client, orgId, productId) : null;
+        if (current.rowCount) {
+          await client.query(
+            `update restaurant_product_option_sets
+              set version=version+1,updated_by=$3,updated_at=now()
+              where organization_id=$1 and product_id=$2`,
+            [orgId, productId, userId]
+          );
+        } else {
+          await client.query(
+            `insert into restaurant_product_option_sets(organization_id,product_id,created_by,updated_by)
+              values($1,$2,$3,$3)`,
+            [orgId, productId, userId]
+          );
+        }
+        const optionSet = await client.query(
+          `select id from restaurant_product_option_sets
+            where organization_id=$1 and product_id=$2`,
+          [orgId, productId]
+        );
+        const optionSetId = optionSet.rows[0].id;
+        await client.query(
+          `delete from restaurant_product_variants
+            where organization_id=$1 and option_set_id=$2`,
+          [orgId, optionSetId]
+        );
+        await client.query(
+          `delete from restaurant_product_addon_groups
+            where organization_id=$1 and option_set_id=$2`,
+          [orgId, optionSetId]
+        );
+        for (const variant of body.variants) {
+          const values = [orgId, optionSetId, productId, variant.name, variant.price, variant.sort_order];
+          if (variant.id) {
+            await client.query(
+              `insert into restaurant_product_variants(id,organization_id,option_set_id,product_id,name,price,sort_order)
+                values($1,$2,$3,$4,$5,$6,$7)`,
+              [variant.id, ...values]
+            );
+          } else {
+            await client.query(
+              `insert into restaurant_product_variants(organization_id,option_set_id,product_id,name,price,sort_order)
+                values($1,$2,$3,$4,$5,$6)`,
+              values
+            );
+          }
+        }
+        for (const group of body.addon_groups) {
+          const groupValues = [orgId, optionSetId, productId, group.name,
+            group.min_selections, group.max_selections, group.sort_order];
+          let groupId;
+          if (group.id) {
+            const inserted = await client.query(
+              `insert into restaurant_product_addon_groups
+                (id,organization_id,option_set_id,product_id,name,min_selections,max_selections,sort_order)
+                values($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
+              [group.id, ...groupValues]
+            );
+            groupId = inserted.rows[0].id;
+          } else {
+            const inserted = await client.query(
+              `insert into restaurant_product_addon_groups
+                (organization_id,option_set_id,product_id,name,min_selections,max_selections,sort_order)
+                values($1,$2,$3,$4,$5,$6,$7) returning id`,
+              groupValues
+            );
+            groupId = inserted.rows[0].id;
+          }
+          for (const addon of group.addons) {
+            const addonValues = [orgId, groupId, productId, addon.name, addon.price, addon.sort_order];
+            if (addon.id) {
+              await client.query(
+                `insert into restaurant_product_addons
+                  (id,organization_id,addon_group_id,product_id,name,price,sort_order)
+                  values($1,$2,$3,$4,$5,$6,$7)`,
+                [addon.id, ...addonValues]
+              );
+            } else {
+              await client.query(
+                `insert into restaurant_product_addons
+                  (organization_id,addon_group_id,product_id,name,price,sort_order)
+                  values($1,$2,$3,$4,$5,$6)`,
+                addonValues
+              );
+            }
+          }
+        }
+        const after = await loadMenuOptionSet(client, orgId, productId);
+        await client.query(
+          `insert into restaurant_product_option_requests
+            (organization_id,product_id,idempotency_key,request_snapshot,response_snapshot,created_by)
+            values($1,$2,$3,$4::jsonb,$5::jsonb,$6)`,
+          [orgId, productId, body.idempotency_key, JSON.stringify(requestSnapshot), JSON.stringify(after), userId]
+        );
+        await audit(client, req, "update", "restaurant_product_options", productId, before, after);
+        return { option_set: after, idempotent: false };
+      });
+    },
+
+    async createServiceOrder({ orgId, userId, body, req }) {
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select * from restaurant_orders where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          const order = prior.rows[0];
+          if (order.order_type !== body.order_type || order.customer_name !== body.customer_name ||
+              order.customer_phone !== body.customer_phone || (order.delivery_address || null) !== (body.delivery_address || null)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used for a different order.");
+          }
+          return { order, idempotent: true };
+        }
+        const storeId = await activeStore(client, orgId);
+        const dateResult = await client.query(
+          `select (now() at time zone coalesce(timezone,'Asia/Kolkata'))::date token_date
+            from organizations where id=$1`,
+          [orgId]
+        );
+        const tokenDate = dateResult.rows[0].token_date;
+        const tokenResult = await client.query(
+          `insert into restaurant_daily_tokens(organization_id,store_id,token_date,last_token)
+            values($1,$2,$3,1)
+            on conflict(organization_id,store_id,token_date)
+            do update set last_token=restaurant_daily_tokens.last_token+1,updated_at=now()
+            returning last_token`,
+          [orgId,storeId,tokenDate]
+        );
+        const inserted = await client.query(
+          `insert into restaurant_orders
+            (organization_id,store_id,table_id,order_type,customer_name,customer_phone,
+             delivery_address,token_date,token_number,idempotency_key,created_by)
+            values($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
+          [orgId,storeId,body.order_type,body.customer_name,body.customer_phone,
+           body.order_type==="delivery"?body.delivery_address:null,tokenDate,
+           Number(tokenResult.rows[0].last_token),body.idempotency_key,userId]
+        );
+        const order=inserted.rows[0];
+        await audit(client,req,"create","restaurant_order",order.id,null,order);
+        return {order,idempotent:false};
+      });
+    },
+
+    async listOrders({ orgId, filters }) {
+      const values=[orgId],clauses=["o.organization_id=$1"];
+      if(filters.status){values.push(filters.status);clauses.push(`o.status=$${values.length}`);}
+      if(filters.order_type){values.push(filters.order_type);clauses.push(`o.order_type=$${values.length}`);}
+      if(filters.from_date){values.push(filters.from_date);clauses.push(`o.created_at >= $${values.length}::date`);}
+      if(filters.to_date){values.push(filters.to_date);clauses.push(`o.created_at < ($${values.length}::date + interval '1 day')`);}
+      if(filters.search){values.push(`%${filters.search}%`);clauses.push(`(o.customer_name ilike $${values.length} or o.customer_phone ilike $${values.length} or o.token_number::text ilike $${values.length} or t.table_number ilike $${values.length})`);}
+      const result=await pool.query(
+        `select o.id,o.store_id,o.table_id,o.order_type,o.customer_name,o.customer_phone,
+          o.delivery_address,o.token_date,o.token_number,o.status,o.created_at,o.version,
+          t.table_number,count(distinct oi.id)::int item_count,
+          coalesce(sum(oi.quantity*oi.unit_price_snapshot),0)::numeric(18,4) order_total
+        from restaurant_orders o
+        left join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
+        left join restaurant_order_items oi on oi.organization_id=o.organization_id and oi.order_id=o.id
+        where ${clauses.join(" and ")}
+        group by o.id,t.table_number order by o.created_at desc,o.id desc limit 200`,
+        values
+      );
+      return {items:result.rows};
+    },
+
     async listTables(orgId) {
       const result = await pool.query(
         `select t.*,o.id active_order_id,o.status active_order_status,
@@ -354,16 +769,24 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
     },
 
     async addItem({ orgId, userId, orderId, body, req }) {
-      return inTransaction(pool, orgId, async (client) => {
+      return inTransaction(pool, orgId, async client => {
+        const selectedAddonIds = Array.isArray(body.addon_ids) ? body.addon_ids : [];
+        const selectedVariantId = body.variant_id || null;
         if (body.idempotency_key) {
           const prior = await client.query(
             "select * from restaurant_order_items where organization_id=$1 and idempotency_key=$2",
             [orgId, body.idempotency_key]);
           if (prior.rowCount) {
             const row = prior.rows[0];
+            const savedAddonIds = (Array.isArray(row.addons_snapshot) ? row.addons_snapshot : [])
+              .map(addon => addon.id).sort();
+            const requestedAddonIds = [...selectedAddonIds].sort();
             if (row.order_id !== orderId || row.product_id !== body.product_id ||
-                Number(row.quantity) !== Number(body.quantity) || (row.note || null) !== (body.note || null)) {
-              throw operationError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used for a different item.");
+                Number(row.quantity) !== Number(body.quantity) || (row.note || null) !== (body.note || null) ||
+                (row.variant_id || null) !== selectedVariantId ||
+                stableJson(savedAddonIds) !== stableJson(requestedAddonIds)) {
+              throw operationError("IDEMPOTENCY_CONFLICT",
+                "Idempotency key was already used for a different item selection.");
             }
             return { item: row, idempotent: true };
           }
@@ -373,11 +796,58 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           "select id,name,selling_price from products where organization_id=$1 and id=$2 and is_active=true",
           [orgId, body.product_id]);
         if (!product.rowCount) throw operationError("PRODUCT_NOT_FOUND", "Active menu product not found.");
+        const optionSet = await client.query(
+          `select id from restaurant_product_option_sets where organization_id=$1 and product_id=$2`,
+          [orgId, body.product_id]
+        );
+        let variants = [];
+        let addonGroups = [];
+        let selectedAddons = [];
+        if (optionSet.rowCount) {
+          const [variantResult, groupResult] = await Promise.all([
+            client.query(
+              `select id,name,price from restaurant_product_variants
+                where organization_id=$1 and product_id=$2 and is_active=true
+                order by sort_order,name`,
+              [orgId, body.product_id]
+            ),
+            client.query(
+              `select id,name,min_selections,max_selections
+                from restaurant_product_addon_groups
+                where organization_id=$1 and product_id=$2 and is_active=true
+                order by sort_order,name`,
+              [orgId, body.product_id]
+            )
+          ]);
+          variants = variantResult.rows;
+          addonGroups = groupResult.rows;
+          if (selectedAddonIds.length) {
+            const addonResult = await client.query(
+              `select a.id,a.addon_group_id,a.name,a.price,g.name group_name
+                from restaurant_product_addons a
+                join restaurant_product_addon_groups g
+                  on g.organization_id=a.organization_id and g.id=a.addon_group_id
+                where a.organization_id=$1 and a.product_id=$2
+                  and a.id=any($3::uuid[]) and a.is_active=true and g.is_active=true
+                order by g.sort_order,a.sort_order,a.name`,
+              [orgId, body.product_id, selectedAddonIds]
+            );
+            selectedAddons = addonResult.rows;
+          }
+        }
+        const selection = resolveMenuSelection({
+          product: product.rows[0], variants, addonGroups, addons: selectedAddons,
+          variantId: selectedVariantId, addonIds: selectedAddonIds
+        });
         const result = await client.query(
-          "insert into restaurant_order_items(organization_id,order_id,product_id,product_name_snapshot,unit_price_snapshot,quantity,note,idempotency_key,created_by) " +
-          "values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *",
+          `insert into restaurant_order_items
+            (organization_id,order_id,product_id,product_name_snapshot,unit_price_snapshot,
+             quantity,note,variant_id,variant_snapshot,addons_snapshot,idempotency_key,created_by)
+            values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12)
+            returning *`,
           [orgId, orderId, product.rows[0].id, product.rows[0].name,
-            product.rows[0].selling_price, body.quantity, body.note || null,
+            selection.unitPrice, body.quantity, body.note || null, selection.variantId,
+            JSON.stringify(selection.variantSnapshot), JSON.stringify(selection.addonsSnapshot),
             body.idempotency_key || null, userId]);
         await client.query(
           "update restaurant_orders set version=version+1,updated_at=now() where organization_id=$1 and id=$2",
@@ -440,9 +910,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           return { kot: prior.rows[0], idempotent: true };
         }
         const order = await lockOpenOrder(client, orgId, orderId);
-        const table = (await client.query(
-          "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
-          [orgId, order.table_id])).rows[0];
+        const table = order.table_id
+          ? (await client.query(
+              "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
+              [orgId, order.table_id])).rows[0]
+          : { table_number: order.order_type === "delivery" ? "Delivery" : "Takeaway", area: order.order_type };
         const items = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 " +
           "and quantity>sent_quantity order by created_at,id for update",
@@ -486,9 +958,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           return { kot: prior.rows[0], idempotent: true };
         }
         const order = await lockOpenOrder(client, orgId, orderId);
-        const table = (await client.query(
-          "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
-          [orgId, order.table_id])).rows[0];
+        const table = order.table_id
+          ? (await client.query(
+              "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
+              [orgId, order.table_id])).rows[0]
+          : { table_number: order.order_type === "delivery" ? "Delivery" : "Takeaway", area: order.order_type };
         const itemResult = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 and id=$3 for update",
           [orgId, orderId, itemId]);
@@ -630,6 +1104,65 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
+        // invoice_items has no durable line-number column. Validate the financial
+        // multiset, then pair identical lines by stable item/line IDs for cosmetic labels.
+        const invoiceLines = await client.query(
+          `select id,product_id,quantity,unit_price
+            from invoice_items
+            where invoice_id=$1
+            order by id
+            for update`,
+          [invoice.id]
+        );
+        const financialKey = (line) => [
+          String(line.product_id),
+          decimalToUnits(line.quantity).toString(),
+          decimalToUnits(line.unit_price).toString()
+        ].join(":");
+        const expectedLines = new Map();
+        let expectedSubtotalProductUnits = 0n;
+        for (const item of itemResult.rows) {
+          const quantity = Number(item.quantity) - Number(item.cancelled_quantity);
+          if (quantity <= 0) continue;
+          const quantityUnits = decimalToUnits(quantity);
+          const priceUnits = decimalToUnits(item.unit_price_snapshot);
+          expectedSubtotalProductUnits += quantityUnits * priceUnits;
+          const key = financialKey({
+            product_id: item.product_id,
+            quantity,
+            unit_price: item.unit_price_snapshot
+          });
+          if (!expectedLines.has(key)) expectedLines.set(key, []);
+          expectedLines.get(key).push(item);
+        }
+        const actualLines = new Map();
+        for (const line of invoiceLines.rows) {
+          const key = financialKey(line);
+          if (!actualLines.has(key)) actualLines.set(key, []);
+          actualLines.get(key).push(line);
+        }
+        const matches =
+          expectedLines.size === actualLines.size &&
+          [...expectedLines].every(([key, items]) => actualLines.get(key)?.length === items.length);
+        const expectedSubtotalUnits = (expectedSubtotalProductUnits + 5000n) / 10000n;
+        if (!matches || decimalToUnits(invoice.subtotal) !== expectedSubtotalUnits) {
+          throw operationError("INVOICE_OPTION_LINE_MISSING",
+            "The invoice totals or lines do not match the table order items.");
+        }
+        for (const [key, items] of expectedLines) {
+          const lines = actualLines.get(key);
+          items.sort((left, right) => String(left.id).localeCompare(String(right.id)));
+          lines.sort((left, right) => String(left.id).localeCompare(String(right.id)));
+          for (let index = 0; index < items.length; index++) {
+            const item = items[index];
+            const description = orderItemDescription(item);
+            if (description === item.product_name_snapshot) continue;
+            await client.query(
+              "update invoice_items set description=$2 where id=$1",
+              [lines[index].id, description]
+            );
+          }
+        }
         // Zero-total invoices are already fully settled by the shared sale transaction.
         const settledAtCreation = decimalToUnits(invoice.paid_total) >= decimalToUnits(invoice.grand_total);
         const updated = await client.query(
@@ -818,11 +1351,13 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       const result = await pool.query(
         `select k.id,k.organization_id,k.order_id,k.table_id,k.kot_number,k.kot_type,k.kot_type kind,
           k.status,k.snapshot,coalesce(k.snapshot->'items','[]'::jsonb) items,
+          o.order_type,o.token_number,o.customer_name,o.customer_phone,
           t.table_number,t.area,k.created_at,k.preparing_at,k.ready_at,k.served_at
         from restaurant_kots k
-        join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id and t.is_active=true
+        left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id and t.is_active=true
         join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
         where k.organization_id=$1
+          and (k.table_id is null or t.is_active=true)
           and o.store_id=(
             select s.id from stores s
             where s.organization_id=k.organization_id and s.is_active=true
@@ -841,9 +1376,9 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           `select k.*
           from restaurant_kots k
           join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
-          join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
+          left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
           where k.organization_id=$1 and k.id=$2
-            and t.is_active=true
+            and (k.table_id is null or t.is_active=true)
             and o.store_id=(
               select s.id from stores s
               where s.organization_id=k.organization_id and s.is_active=true
@@ -884,8 +1419,8 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
 
     async printableKot({ orgId, kotId }) {
       const result = await pool.query(
-        "select k.*,t.table_number,t.area,o.status order_status,o.created_at order_created_at " +
-        "from restaurant_kots k join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id " +
+        "select k.*,t.table_number,t.area,o.order_type,o.token_number,o.customer_name,o.customer_phone,o.status order_status,o.created_at order_created_at " +
+        "from restaurant_kots k left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id " +
         "join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id " +
         "where k.organization_id=$1 and k.id=$2",
         [orgId, kotId]);
@@ -996,6 +1531,23 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
     return parsed.data;
   }
 
+  router.get("/menu-options", endpoint(req => service.listMenuOptions(req.user.orgId)));
+  router.put("/menu-options/:productId", ownerOnly, endpoint((req, res) => {
+    const body = parseBody(menuOptionSetSchema, req);
+    return service.saveMenuOptions({
+      orgId: req.user.orgId, userId: req.user.sub,
+      productId: req.params.productId, body, req
+    });
+  }));
+  router.get("/orders", endpoint(req => {
+    const filters=parseBody(restaurantOrderFiltersSchema,req.query);
+    if(filters.from_date&&filters.to_date&&filters.from_date>filters.to_date)throw operationError("VALIDATION_ERROR","From date must be on or before to date.");
+    return service.listOrders({orgId:req.user.orgId,filters});
+  }));
+  router.post("/orders", endpoint((req,res)=>{
+    const body=parseBody(serviceOrderSchema,req);
+    return service.createServiceOrder({orgId:req.user.orgId,userId:req.user.sub,body,req});
+  },true));
   router.get("/tables", endpoint((req) => service.listTables(req.user.orgId)));
   router.post("/tables", ownerOnly, endpoint((req, res) => {
     const body = parseBody(tableCreateSchema, req);

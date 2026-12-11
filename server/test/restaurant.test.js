@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
   assertItemRemovable, buildKotSnapshot, createRestaurantAccessMiddleware,
-  createRestaurantService, nextKotNumber, unsentQuantity, validateEditableQuantity
+  createRestaurantService, nextKotNumber, resolveMenuSelection, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
 import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
 
@@ -68,6 +68,8 @@ test("KOT number sequence and JSON snapshot quantities are correct", () => {
   assert.equal(snapshot.kot_number, "002");
   assert.equal(snapshot.items[0].quantity, 3);
   assert.equal(snapshot.items[0].note, "No sugar");
+  assert.equal(snapshot.items[0].variant, null);
+  assert.deepEqual(snapshot.items[0].addons, []);
 });
 
 test("cancellation KOT snapshot contains the required cancellation note", () => {
@@ -117,7 +119,7 @@ test("openTable reuses an existing open order instead of inserting another", asy
 });
 
 test("addItem snapshots product name and price at add time", async () => {
-  const inserted = { id: itemId, order_id: orderId, product_id: productId, product_name_snapshot: "Tea", unit_price_snapshot: "42.50", quantity: "2", sent_quantity: "0", cancelled_quantity: "0" };
+  const inserted = { id: itemId, order_id: orderId, product_id: productId, product_name_snapshot: "Tea", unit_price_snapshot: "42.5000", quantity: "2", sent_quantity: "0", cancelled_quantity: "0" };
   const client = {
     async query(sql) {
       if (/select business_mode from organizations/i.test(sql)) {
@@ -133,7 +135,89 @@ test("addItem snapshots product name and price at add time", async () => {
   const service = createRestaurantService({ pool: { connect: async () => client } });
   const result = await service.addItem({ orgId, userId, orderId, body: { product_id: productId, quantity: 2 }, req: req() });
   assert.equal(result.item.product_name_snapshot, "Tea");
-  assert.equal(result.item.unit_price_snapshot, "42.50");
+  assert.equal(result.item.unit_price_snapshot, "42.5000");
+});
+
+
+test("menu selection adds add-on prices to the chosen variant with exact decimal arithmetic", () => {
+  const variant = { id: "10000000-0000-4000-8000-000000000011", name: "Full", price: "80.0000" };
+  const group = { id: "10000000-0000-4000-8000-000000000012", name: "Extras", min_selections: 1, max_selections: 2 };
+  const addon = { id: "10000000-0000-4000-8000-000000000013", addon_group_id: group.id, group_name: "Extras", name: "Extra cheese", price: "12.5000" };
+  const selected = resolveMenuSelection({
+    product: { selling_price: "50.0000" },
+    variants: [variant], addonGroups: [group], addons: [addon],
+    variantId: variant.id, addonIds: [addon.id]
+  });
+  assert.equal(selected.unitPrice, "92.5000");
+  assert.equal(selected.variantSnapshot.name, "Full");
+  assert.equal(selected.addonsSnapshot[0].name, "Extra cheese");
+  assert.throws(() => resolveMenuSelection({
+    product: { selling_price: "50.0000" }, variants: [variant], addonGroups: [group],
+    addons: [], variantId: null, addonIds: []
+  }), error => error.code === "VARIANT_REQUIRED");
+  assert.throws(() => resolveMenuSelection({
+    product: { selling_price: "50.0000" }, addonGroups: [group],
+    addons: [], addonIds: []
+  }), error => error.code === "ADDON_SELECTION_INVALID");
+});
+
+test("addItem stores variant and add-on snapshots as a separately priced order line", async () => {
+  const variantId = "10000000-0000-4000-8000-000000000014";
+  const groupId = "10000000-0000-4000-8000-000000000015";
+  const addonId = "10000000-0000-4000-8000-000000000016";
+  const calls = [];
+  const client = {
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select \* from restaurant_order_items where organization_id=\$1 and idempotency_key=\$2/i.test(sql)) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: orderId, status: "open" }] };
+      }
+      if (/select id,name,selling_price from products/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: productId, name: "Tea", selling_price: "50.0000" }] };
+      }
+      if (/select id from restaurant_product_option_sets/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: "option-set-id" }] };
+      }
+      if (/from restaurant_product_variants/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: variantId, name: "Full", price: "80.0000" }] };
+      }
+      if (/from restaurant_product_addon_groups/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: groupId, name: "Extras", min_selections: 1, max_selections: 1 }] };
+      }
+      if (/from restaurant_product_addons a/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          id: addonId, addon_group_id: groupId, group_name: "Extras",
+          name: "Extra cheese", price: "12.5000"
+        }] };
+      }
+      if (/insert into restaurant_order_items/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          id: itemId, order_id: orderId, product_id: productId,
+          unit_price_snapshot: params[4], variant_id: params[7],
+          variant_snapshot: JSON.parse(params[8]), addons_snapshot: JSON.parse(params[9])
+        }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {}
+  };
+  const service = createRestaurantService({ pool: { connect: async () => client } });
+  const result = await service.addItem({
+    orgId, userId, orderId,
+    body: { product_id: productId, quantity: 1, variant_id: variantId, addon_ids: [addonId], idempotency_key: "variant-order-key-1" },
+    req: req()
+  });
+  assert.equal(result.item.unit_price_snapshot, "92.5000");
+  assert.equal(result.item.variant_id, variantId);
+  assert.equal(result.item.variant_snapshot.name, "Full");
+  assert.equal(result.item.addons_snapshot[0].name, "Extra cheese");
+  assert.ok(calls.some(call => /update restaurant_orders set version=version\+1/i.test(call.sql)));
 });
 
 test("updateItem edits total quantity and removeItem deletes only unsent items", async () => {
@@ -245,6 +329,7 @@ function billingQueryOrder(state) {
     if (/update restaurant_orders set status='closed'/i.test(query)) return "order_closed";
     if (/update restaurant_orders set version=/i.test(query)) return "order_version";
     if (/insert into audit_logs\(/i.test(query)) return "audit";
+    if (/select id,product_id,quantity,unit_price\s+from invoice_items/i.test(query)) return "invoice_line_match";
     if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(query)) return "invoice_items";
     return "unexpected:" + query.replace(/\s+/g, " ").slice(0, 90);
   });
@@ -265,7 +350,19 @@ function billingFixture(options = {}) {
     paymentInserts: [],
     orderUpdates: [],
     invoiceUpdates: [],
-    queries: []
+    queries: [],
+    invoiceLines: options.invoiceLines || (options.items || []).map((item, index) => {
+      const quantity = Number(item.quantity) - Number(item.cancelled_quantity || 0);
+      if (quantity <= 0) return null;
+      return {
+        id: `invoice-item-${index + 1}`,
+        product_id: item.product_id,
+        description: item.product_name_snapshot,
+        quantity: quantity.toFixed(4),
+        unit_price: item.unit_price_snapshot
+      };
+    }).filter(Boolean),
+    descriptionUpdates: []
   };
 
   const client = {
@@ -289,12 +386,23 @@ function billingFixture(options = {}) {
       if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(sql)) {
         return state.invoice ? { rowCount: 1, rows: [{ ...state.invoice }] } : { rowCount: 0, rows: [] };
       }
+      if (/select id,product_id,quantity,unit_price\s+from invoice_items/i.test(sql)) {
+        return { rowCount: state.invoiceLines.length, rows: state.invoiceLines.map(line => ({ ...line })) };
+      }
+      if (/update invoice_items set description=\$2 where id=\$1/i.test(sql)) {
+        state.descriptionUpdates.push({ id: params[0], description: params[1] });
+        const line = state.invoiceLines.find(item => item.id === params[0]);
+        if (line) line.description = params[1];
+        return { rowCount: 1, rows: [] };
+      }
       if (/select id,product_id,description,quantity,unit_price,discount_amount,taxable_amount,tax_rate,tax_amount,line_total from invoice_items/i.test(sql)) {
-        return { rowCount: 1, rows: [{
-          id: "invoice-item-1", product_id: productId, description: "Tea",
-          quantity: "3.0000", unit_price: "25.0000", discount_amount: "0.0000",
-          taxable_amount: "75.0000", tax_rate: "0.0000", tax_amount: "0.0000", line_total: "75.0000"
-        }] };
+        return {
+          rowCount: state.invoiceLines.length,
+          rows: state.invoiceLines.map(line => ({
+            ...line, discount_amount: "0.0000", taxable_amount: "0.0000",
+            tax_rate: "0.0000", tax_amount: "0.0000", line_total: "0.0000"
+          }))
+        };
       }
       if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(sql)) {
         const previous = state.payments.find(payment => payment.idempotency_key === params[1]);
@@ -414,9 +522,104 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "order_billed",
-    "audit", "invoice_items", "commit"
+    "bill_idempotency_check", "organization_currency", "invoice_line_match",
+    "order_billed", "audit", "invoice_items", "commit"
   ]);
+});
+
+test("billOrder matches invoice financial lines as a multiset and labels identical lines deterministically", async () => {
+  const cases = [
+    {
+      name: "one plain item",
+      items: [{
+        id: "item-plain", product_id: productId, product_name_snapshot: "Tea",
+        quantity: 1, sent_quantity: 1, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+      }],
+      invoiceLines: [{
+        id: "line-plain", product_id: productId, quantity: "1.0000", unit_price: "25.0000",
+        description: "Tea"
+      }],
+      expectedDescriptions: []
+    },
+    {
+      name: "same product with different variant prices",
+      items: [
+        {
+          id: "item-half", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Half" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "20.0000"
+        },
+        {
+          id: "item-full", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Full" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "40.0000"
+        }
+      ],
+      invoiceLines: [
+        { id: "line-full", product_id: productId, quantity: "1.0000", unit_price: "40.0000", description: "Tea" },
+        { id: "line-half", product_id: productId, quantity: "1.0000", unit_price: "20.0000", description: "Tea" }
+      ],
+      expectedDescriptions: [
+        { id: "line-full", description: "Tea — Full" },
+        { id: "line-half", description: "Tea — Half" }
+      ]
+    },
+    {
+      name: "same product with identical financial values",
+      items: [
+        {
+          id: "item-a", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Regular" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+        },
+        {
+          id: "item-b", product_id: productId, product_name_snapshot: "Tea",
+          variant_snapshot: { name: "Large" }, quantity: 1, sent_quantity: 1,
+          cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+        }
+      ],
+      invoiceLines: [
+        { id: "line-b", product_id: productId, quantity: "1.0000", unit_price: "25.0000", description: "Tea" },
+        { id: "line-a", product_id: productId, quantity: "1.0000", unit_price: "25.0000", description: "Tea" }
+      ],
+      expectedDescriptions: [
+        { id: "line-a", description: "Tea — Regular" },
+        { id: "line-b", description: "Tea — Large" }
+      ]
+    }
+  ];
+
+  for (const scenario of cases) {
+    const { state, pool } = billingFixture({
+      items: scenario.items,
+      invoiceLines: scenario.invoiceLines
+    });
+    const invoice = {
+      id: invoiceId, invoice_number: "INV-MULTISET", status: "issued",
+      currency_code: "INR", subtotal: scenario.items.reduce((sum, item) =>
+        sum + (Number(item.quantity) - Number(item.cancelled_quantity)) * Number(item.unit_price_snapshot), 0
+      ).toFixed(4), discount_total: "0.0000",
+      tax_total: "0.0000", grand_total: scenario.items.reduce((sum, item) =>
+        sum + (Number(item.quantity) - Number(item.cancelled_quantity)) * Number(item.unit_price_snapshot), 0
+      ).toFixed(4), paid_total: "0.0000",
+      tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
+    };
+    const service = createRestaurantService({
+      pool,
+      executeSale: async () => { state.invoice = invoice; return { invoice, idempotent: false }; },
+      saleHelpers: {}
+    });
+    const result = await service.billOrder({
+      orgId, orderId, body: { version: 3, idempotency_key: "bill-multiset-" + scenario.name.replace(/\\s+/g, "-") }, req: req()
+    });
+    assert.equal(result.invoice.id, invoiceId, scenario.name);
+    assert.equal(result.order.status, "billed", scenario.name);
+    assert.deepEqual(
+      state.descriptionUpdates.sort((a, b) => a.id.localeCompare(b.id)),
+      scenario.expectedDescriptions,
+      scenario.name
+    );
+  }
 });
 
 test("billOrder propagates stock shortage from the shared sale transaction without billing the order", async () => {
@@ -608,6 +811,8 @@ test("Kitchen module is restaurant-only and Retail module list remains unchanged
   ]);
   assert.equal(BUSINESS_MODE_MODULES.retail.includes("kitchen"), false);
   assert.equal(BUSINESS_MODE_MODULES.restaurant.includes("kitchen"), true);
+  assert.equal(BUSINESS_MODE_MODULES.retail.includes("menu"), false);
+  assert.equal(BUSINESS_MODE_MODULES.restaurant.includes("menu"), true);
   const modules = BUSINESS_MODE_MODULES.restaurant.map((id) => ({ id }));
   const kitchenStaff = getVisibleModules({
     businessMode: "restaurant", modules, role: "cashier", permissions: ["kitchen"]
@@ -774,4 +979,70 @@ test("migration 0006 adds KOT status lifecycle and mirrors the database schema",
   assert.match(migration, /add column if not exists ready_at timestamptz/i);
   assert.match(migration, /add column if not exists served_at timestamptz/i);
   assert.ok(schema.includes(migration.trim()));
+});
+
+test("migration 0007 adds menu option structures and mirrors database/schema.sql", async () => {
+  const migration = await fs.readFile(new URL("../migrations/0007_restaurant_menu_variants_addons.sql", import.meta.url), "utf8");
+  const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /create table if not exists restaurant_product_option_sets/i);
+  assert.match(migration, /create table if not exists restaurant_product_variants/i);
+  assert.match(migration, /create table if not exists restaurant_product_addon_groups/i);
+  assert.match(migration, /create table if not exists restaurant_product_addons/i);
+  assert.match(migration, /create table if not exists restaurant_product_option_requests/i);
+  assert.match(migration, /add column if not exists variant_snapshot jsonb/i);
+  assert.match(migration, /add column if not exists addons_snapshot jsonb/i);
+  assert.ok(schema.includes(migration.trim()));
+});
+
+test("migration 0008 permits tokenized no-table orders and mirrors database schema", async () => {
+  const migration = await fs.readFile(new URL("../migrations/0008_restaurant_takeaway_delivery_orders.sql", import.meta.url), "utf8");
+  const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /alter column table_id drop not null/i);
+  assert.match(migration, /restaurant_daily_tokens/);
+  assert.match(migration, /ux_restaurant_orders_store_daily_token/);
+  assert.ok(schema.includes(migration.trim()));
+});
+
+test("Restaurant navigation exposes service orders without changing Retail modules", () => {
+  assert.ok(BUSINESS_MODE_MODULES.restaurant.includes("orders"));
+  assert.ok(!BUSINESS_MODE_MODULES.retail.includes("orders"));
+});
+
+test("takeaway and delivery token allocation is transactional and idempotent", async () => {
+  const calls=[];
+  const order={id:orderId,order_type:"takeaway",customer_name:"Asha",customer_phone:"9000000000",token_number:7,status:"open"};
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations where id=\$1 for update/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and idempotency_key=\$2/i.test(sql))return {rowCount:0,rows:[]};
+      if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-1"}]};
+      if(/insert into restaurant_daily_tokens/i.test(sql))return {rowCount:1,rows:[{last_token:7}]};
+      if(/select \(now\(\) at time zone/i.test(sql))return {rowCount:1,rows:[{token_date:"2026-12-11"}]};
+      if(/insert into restaurant_orders/i.test(sql))return {rowCount:1,rows:[order]};
+      if(/insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected SQL: "+sql);
+    },
+    release(){}
+  };
+  const result=await createRestaurantService({pool:{connect:async()=>client}}).createServiceOrder({
+    orgId,userId,body:{order_type:"takeaway",customer_name:"Asha",customer_phone:"9000000000",idempotency_key:"takeaway-0007"},req:req()
+  });
+  assert.equal(result.order.token_number,7);
+  assert.ok(calls.some(call=>/restaurant_daily_tokens/.test(call.sql)));
+  assert.ok(calls.some(call=>/for update/.test(call.sql)));
+  assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
+  assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("service order list is organization scoped and uses parameterized filters", async () => {
+  let captured;
+  const pool={async query(sql,params){captured={sql,params};return {rowCount:0,rows:[]};}};
+  await createRestaurantService({pool}).listOrders({orgId,filters:{status:"open",order_type:"delivery",search:"Asha"}});
+  assert.match(captured.sql,/o.organization_id=\$1/);
+  assert.match(captured.sql,/o.status=\$2/);
+  assert.match(captured.sql,/o.order_type=\$3/);
+  assert.match(captured.sql,/ilike \$4/);
+  assert.deepEqual(captured.params,[orgId,"open","delivery","%Asha%"]);
 });

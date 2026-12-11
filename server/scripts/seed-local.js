@@ -55,6 +55,9 @@ async function main() {
       const customer1 = uuid(), customer2 = uuid(), supplier1 = uuid(), supplier2 = uuid();
       const grocery = uuid(), beverages = uuid(), homeCare = uuid(), tax = uuid();
       const rice = uuid(), tea = uuid(), soap = uuid(), invoice = uuid(), purchase = uuid();
+      const teaOptions = uuid(), teaHalf = uuid(), teaFull = uuid();
+      const teaExtras = uuid(), extraMilk = uuid(), extraSugar = uuid();
+      const takeawayOrder = uuid(), deliveryOrder = uuid();
 
       await client.query(
         "INSERT INTO organizations(id,name,country_code,currency_code,gst_enabled,timezone,locale,business_mode) VALUES($1,'Puravigal Local Test','IN','INR',false,'Asia/Kolkata','en-IN','retail')",
@@ -69,6 +72,18 @@ async function main() {
         [org, user, JSON.stringify(PERMISSIONS)]
       );
       await client.query("INSERT INTO stores(id,organization_id,name,code) VALUES($1,$2,'Main Test Store','MAIN')", [store, org]);
+      await client.query(
+        `INSERT INTO restaurant_orders
+          (id,organization_id,store_id,table_id,order_type,customer_name,customer_phone,delivery_address,token_date,token_number,created_by)
+         VALUES($1,$2,$3,NULL,'takeaway','Demo Takeaway','9000000001',NULL,CURRENT_DATE,1,$4),
+               ($5,$2,$3,NULL,'delivery','Demo Delivery','9000000002','1 Demo Street',CURRENT_DATE,2,$4)`,
+        [takeawayOrder,org,store,user,deliveryOrder]
+      );
+      await client.query(
+        `INSERT INTO restaurant_daily_tokens(organization_id,store_id,token_date,last_token)
+         VALUES($1,$2,CURRENT_DATE,2)`,
+        [org,store]
+      );
       await client.query(
         "INSERT INTO restaurant_tables(organization_id,store_id,table_number,capacity,area,sort_order,created_by) VALUES " +
         "($1,$2,'T1',2,'Main',1,$3),($1,$2,'T2',2,'Main',2,$3),($1,$2,'T3',4,'Main',3,$3),($1,$2,'Family-1',8,'Family',4,$3)",
@@ -89,6 +104,26 @@ async function main() {
         "($4,$2,$5,'Demo Tea 250 g','LOCAL-TEA-001','Local sample product',80,120,'INR',$6,3)," +
         "($7,$2,$8,'Demo Soap Bar','LOCAL-SOAP-001','Local sample product',18,30,'INR',$6,4)",
         [rice, org, grocery, tea, beverages, tax, soap, homeCare]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_option_sets(id,organization_id,product_id,version,created_by,updated_by)
+         VALUES($1,$2,$3,1,$4,$4)`,
+        [teaOptions, org, tea, user]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_variants(id,organization_id,option_set_id,product_id,name,price,sort_order)
+         VALUES($1,$2,$3,$4,'Half',70,1),($5,$2,$3,$4,'Full',120,2)`,
+        [teaHalf, org, teaOptions, tea, teaFull]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_addon_groups(id,organization_id,option_set_id,product_id,name,min_selections,max_selections,sort_order)
+         VALUES($1,$2,$3,$4,'Extras',0,2,1)`,
+        [teaExtras, org, teaOptions, tea]
+      );
+      await client.query(
+        `INSERT INTO restaurant_product_addons(id,organization_id,addon_group_id,product_id,name,price,sort_order)
+         VALUES($1,$2,$3,$4,'Extra milk',10,1),($5,$2,$3,$4,'Extra sugar',5,2)`,
+        [extraMilk, org, teaExtras, tea, extraSugar]
       );
       await client.query(
         "INSERT INTO customers(id,organization_id,name,phone,email,notes) VALUES " +
