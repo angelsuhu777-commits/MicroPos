@@ -2282,6 +2282,8 @@ function sendOperationError(res, error, fail) {
     CUSTOMER_NOT_FOUND: 404,
     PRODUCT_NOT_FOUND: 404,
     INSUFFICIENT_STOCK: 409,
+    RAW_MATERIAL_NOT_FOUND: 404,
+    INSUFFICIENT_RAW_MATERIAL: 409,
     ORDER_NOT_FOUND: 404,
     RESERVATION_NOT_FOUND: 404,
     RESERVATION_IN_PAST: 400,
@@ -2313,6 +2315,9 @@ function sendOperationError(res, error, fail) {
   };
   const code = error.code || "RESTAURANT_OPERATION_FAILED";
   const message = error.message || "Restaurant operation failed.";
+  if (code === "INSUFFICIENT_RAW_MATERIAL") {
+    return fail(res, 409, code, message, error.details);
+  }
   if (code === "INSUFFICIENT_STOCK") {
     return fail(res, 409, "INSUFFICIENT_STOCK",
       "Not enough stock for " + error.product + ".",
@@ -2347,9 +2352,11 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   router.use((req, res, next) => {
     const requiredPermissions = req.path === "/reports"
       ? ["reports"]
-      : req.path.startsWith("/kitchen/") || req.path.startsWith("/tokens/")
-        ? ["tables", "kitchen"]
-        : ["tables"];
+      : req.path.startsWith("/inventory/")
+        ? ["inventory"]
+        : req.path.startsWith("/kitchen/") || req.path.startsWith("/tokens/")
+          ? ["tables", "kitchen"]
+          : ["tables"];
     return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
   });
 
@@ -2383,6 +2390,30 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   router.put("/menu-options/:productId", ownerOnly, endpoint((req, res) => {
     const body = parseBody(menuOptionSetSchema, req);
     return service.saveMenuOptions({
+      orgId: req.user.orgId, userId: req.user.sub,
+      productId: req.params.productId, body, req
+    });
+  }));
+  router.get("/inventory/materials", endpoint(req =>
+    service.listRawMaterials(req.user.orgId)));
+  router.post("/inventory/materials", endpoint(req => {
+    const body = parseBody(rawMaterialCreateSchema, req);
+    return service.createRawMaterial({
+      orgId: req.user.orgId, userId: req.user.sub, body, req
+    });
+  }, true));
+  router.post("/inventory/materials/:materialId/stock-in", endpoint(req => {
+    const body = parseBody(rawMaterialStockInSchema, req);
+    return service.stockInRawMaterial({
+      orgId: req.user.orgId, userId: req.user.sub,
+      materialId: req.params.materialId, body, req
+    }, true);
+  }));
+  router.get("/inventory/recipes", endpoint(req =>
+    service.listProductRecipes(req.user.orgId)));
+  router.put("/inventory/recipes/:productId", endpoint(req => {
+    const body = parseBody(productRecipeSchema, req);
+    return service.saveProductRecipe({
       orgId: req.user.orgId, userId: req.user.sub,
       productId: req.params.productId, body, req
     });
