@@ -106,7 +106,7 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const tableOperationsChecksum = createHash("sha256").update(tableOperationsMigration, "utf8").digest("hex");
-  assert.match(result.stdout, /Discovered repository migration files: 10/);
+  assert.match(result.stdout, /Discovered repository migration files: 11/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
@@ -139,7 +139,7 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 10/);
+  assert.match(result.stdout, /Discovered repository migration files: 11/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
