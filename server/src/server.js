@@ -18,7 +18,7 @@ import { recordCustomerPayment, sameCustomerPaymentRequest } from "./customer-pa
 import { hasCustomerFinancePermission } from "./ledger-permissions.js";
 import { normalizeBusinessMode, canChangeBusinessMode, validateBusinessModePayload, updateOrganizationBusinessMode } from "./business-mode.js";
 import { createRestaurantRouter } from "./restaurant.js";
-import { RESTAURANT_STAFF_PERMISSIONS, validateRestaurantStaffPermissions } from "./staff-permissions.js";
+import { RESTAURANT_STAFF_PERMISSIONS, validateRestaurantStaffPermissions, updateRestaurantStaffPermissions } from "./staff-permissions.js";
 import { executeSaleTransaction } from "./sale.js";
 
 const { Pool } = pg;
@@ -1120,33 +1120,20 @@ app.patch("/api/users/:id/permissions",auth,roles("owner"),async function(req,re
   try {
     await ensureTeamPermissionsColumn();
     const result=await runTx(async function(client){
-      const organization=await client.query(
-        "select business_mode from organizations where id=$1 for update",
-        [req.user.orgId]
-      );
-      if(!organization.rowCount)return {error:"ORGANIZATION_NOT_FOUND"};
-      if(organization.rows[0].business_mode!=="restaurant")return {error:"RESTAURANT_MODE_REQUIRED"};
-      const member=await client.query(
-        "select role,permissions from organization_users where organization_id=$1 and user_id=$2 for update",
-        [req.user.orgId,req.params.id]
-      );
-      if(!member.rowCount)return {error:"NOT_FOUND"};
-      if(member.rows[0].role==="owner")return {error:"OWNER_PERMISSIONS_IMMUTABLE"};
-      const before=Array.isArray(member.rows[0].permissions)?member.rows[0].permissions:[];
-      const after=RESTAURANT_STAFF_PERMISSIONS.filter(permission=>parsed.data.permissions.includes(permission));
-      await client.query(
-        "update organization_users set permissions=$1::jsonb where organization_id=$2 and user_id=$3",
-        [JSON.stringify(after),req.user.orgId,req.params.id]
-      );
-      await audit(client,req,"update","team_user_permissions",req.params.id,{permissions:before},{permissions:after});
-      return {permissions:after};
+      return updateRestaurantStaffPermissions({
+        client,
+        orgId:req.user.orgId,
+        targetUserId:req.params.id,
+        permissions:parsed.data.permissions,
+        writeAudit:(before,after)=>audit(client,req,"update","team_user_permissions",req.params.id,before,after)
+      });
     });
-    if(result.error==="ORGANIZATION_NOT_FOUND")return fail(res,404,"ORGANIZATION_NOT_FOUND","Organization not found.");
-    if(result.error==="RESTAURANT_MODE_REQUIRED")return fail(res,403,"RESTAURANT_MODE_REQUIRED","Staff permissions can be edited only in Restaurant mode.");
-    if(result.error==="NOT_FOUND")return fail(res,404,"NOT_FOUND","User is not part of this organization.");
-    if(result.error==="OWNER_PERMISSIONS_IMMUTABLE")return fail(res,400,"OWNER_PERMISSIONS_IMMUTABLE","Owner access cannot be changed through staff permissions.");
     return ok(res,result);
   } catch(error) {
+    if(error.code==="ORGANIZATION_NOT_FOUND")return fail(res,404,error.code,error.message);
+    if(error.code==="RESTAURANT_MODE_REQUIRED")return fail(res,403,error.code,error.message);
+    if(error.code==="NOT_FOUND")return fail(res,404,error.code,error.message);
+    if(error.code==="OWNER_PERMISSIONS_IMMUTABLE")return fail(res,400,error.code,error.message);
     console.error(error);
     return fail(res,500,"PERMISSIONS_UPDATE_FAILED","Unable to update staff permissions.");
   }
