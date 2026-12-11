@@ -320,6 +320,7 @@ function billingQueryOrder(state) {
     if (/select \* from invoices where organization_id=\$1 and id=\$2 for update/i.test(query)) return "invoice_lock";
     if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(query)) return "invoice_by_id";
     if (/select currency_code from organizations where id=\$1/i.test(query)) return "organization_currency";
+    if (/update invoices\s+set restaurant_discount_type=\$3/i.test(query)) return "invoice_restaurant_discount";
     if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "payment_idempotency_check";
     if (/select greatest\(0::numeric, i\.grand_total/i.test(query)) return "replay_balance";
     if (/select i\.grand_total - greatest\(i\.paid_total/i.test(query)) return "outstanding_balance";
@@ -526,7 +527,7 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "invoice_line_match",
+    "bill_idempotency_check", "organization_currency", "invoice_restaurant_discount", "invoice_line_match",
     "order_billed", "audit", "invoice_items", "commit"
   ]);
 });
