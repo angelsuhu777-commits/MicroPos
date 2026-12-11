@@ -379,7 +379,7 @@ export async function deductRestaurantRecipeMaterials(client, {
   for (const item of billableItems) {
     if (!item.product_id || Number(item.quantity) <= 0) continue;
     const key = item.product_id;
-    quantities.set(key, (quantities.get(key) || 0) + Number(item.quantity));
+    quantities.set(key, (quantities.get(key) || 0n) + decimalToUnits(item.quantity));
   }
   if (!quantities.size) return [];
   const productIds = [...quantities.keys()].sort();
@@ -398,12 +398,12 @@ export async function deductRestaurantRecipeMaterials(client, {
   );
   const required = new Map();
   for (const row of recipes.rows) {
-    const amount = Number(row.quantity_per_product) * quantities.get(row.product_id);
+    const amountUnits = decimalToUnits(row.quantity_per_product) * quantities.get(row.product_id);
     const existing = required.get(row.raw_material_id);
-    if (existing) existing.quantity += amount;
+    if (existing) existing.quantityUnits += amountUnits;
     else required.set(row.raw_material_id, {
       raw_material_id: row.raw_material_id, name: row.material_name,
-      unit_code: row.unit_code, quantity: amount
+      unit_code: row.unit_code, quantityUnits: amountUnits
     });
   }
   const deductions = [...required.values()].sort((a,b) =>
@@ -417,21 +417,26 @@ export async function deductRestaurantRecipeMaterials(client, {
       order by b.raw_material_id for update`,
     [orgId, storeId, ids]
   );
-  const available = new Map(balances.rows.map(row => [row.raw_material_id, Number(row.quantity)]));
+  const available = new Map(balances.rows.map(row => [row.raw_material_id, decimalToUnits(row.quantity)]));
   for (const item of deductions) {
-    const current = available.get(item.raw_material_id) || 0;
-    if (current + 0.0000001 < item.quantity) {
+    const currentUnits = available.get(item.raw_material_id) || 0n;
+    if (currentUnits < item.quantityUnits) {
+      const current = unitsToDecimal(currentUnits);
+      const requested = unitsToDecimal(item.quantityUnits);
       throw Object.assign(operationError(
         "INSUFFICIENT_RAW_MATERIAL",
         "Not enough " + item.name + " to complete this bill.",
         { raw_material_id: item.raw_material_id, material: item.name,
-          available: current, requested: item.quantity, unit_code: item.unit_code }
-      ), { material: item.name, available: current, requested: item.quantity, unit_code: item.unit_code });
+          available: Number(current), requested: Number(requested), unit_code: item.unit_code }
+      ), { material: item.name, available: Number(current), requested: Number(requested), unit_code: item.unit_code });
     }
   }
   for (const item of deductions) {
-    const current = available.get(item.raw_material_id) || 0;
-    const next = Number((current - item.quantity).toFixed(4));
+    const currentUnits = available.get(item.raw_material_id) || 0n;
+    const nextUnits = currentUnits - item.quantityUnits;
+    const current = unitsToDecimal(currentUnits);
+    const next = unitsToDecimal(nextUnits);
+    const requested = unitsToDecimal(item.quantityUnits);
     await client.query(
       `insert into restaurant_raw_material_balances
         (organization_id,store_id,raw_material_id,quantity)
@@ -446,7 +451,7 @@ export async function deductRestaurantRecipeMaterials(client, {
         (organization_id,store_id,raw_material_id,movement_type,quantity,
          reference_type,reference_id,reason,created_by)
         values($1,$2,$3,'recipe_deduction',$4,'invoice',$5,$6,$7)`,
-      [orgId, storeId, item.raw_material_id, -item.quantity, invoiceId,
+      [orgId, storeId, item.raw_material_id, unitsToDecimal(-item.quantityUnits), invoiceId,
        "Restaurant recipe deduction for invoice " + invoiceId, userId]
     );
     await audit(client, req, "recipe_deduction", "restaurant_raw_material",
@@ -454,7 +459,7 @@ export async function deductRestaurantRecipeMaterials(client, {
   }
   return deductions.map(item => ({
     raw_material_id: item.raw_material_id, name: item.name,
-    quantity: item.quantity, unit_code: item.unit_code
+    quantity: Number(unitsToDecimal(item.quantityUnits)), unit_code: item.unit_code
   }));
 }
 
