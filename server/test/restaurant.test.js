@@ -871,3 +871,56 @@ test("migration 0007 adds menu option structures and mirrors database/schema.sql
   assert.match(migration, /add column if not exists addons_snapshot jsonb/i);
   assert.ok(schema.includes(migration.trim()));
 });
+
+test("migration 0008 permits tokenized no-table orders and mirrors database schema", async () => {
+  const migration = await fs.readFile(new URL("../migrations/0008_restaurant_takeaway_delivery_orders.sql", import.meta.url), "utf8");
+  const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /alter column table_id drop not null/i);
+  assert.match(migration, /restaurant_daily_tokens/);
+  assert.match(migration, /ux_restaurant_orders_store_daily_token/);
+  assert.ok(schema.includes(migration.trim()));
+});
+
+test("Restaurant navigation exposes service orders without changing Retail modules", () => {
+  assert.ok(BUSINESS_MODE_MODULES.restaurant.includes("orders"));
+  assert.ok(!BUSINESS_MODE_MODULES.retail.includes("orders"));
+});
+
+test("takeaway and delivery token allocation is transactional and idempotent", async () => {
+  const calls=[];
+  const order={id:orderId,order_type:"takeaway",customer_name:"Asha",customer_phone:"9000000000",token_number:7,status:"open"};
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations where id=\$1 for update/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and idempotency_key=\$2/i.test(sql))return {rowCount:0,rows:[]};
+      if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-1"}]};
+      if(/token_date/i.test(sql))return {rowCount:1,rows:[{token_date:"2026-12-11"}]};
+      if(/insert into restaurant_daily_tokens/i.test(sql))return {rowCount:1,rows:[{last_token:7}]};
+      if(/insert into restaurant_orders/i.test(sql))return {rowCount:1,rows:[order]};
+      if(/insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected SQL: "+sql);
+    },
+    release(){}
+  };
+  const result=await createRestaurantService({pool:{connect:async()=>client}}).createServiceOrder({
+    orgId,userId,body:{order_type:"takeaway",customer_name:"Asha",customer_phone:"9000000000",idempotency_key:"takeaway-0007"},req:req()
+  });
+  assert.equal(result.order.token_number,7);
+  assert.ok(calls.some(call=>/restaurant_daily_tokens/.test(call.sql)));
+  assert.ok(calls.some(call=>/for update/.test(call.sql)));
+  assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
+  assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("service order list is organization scoped and uses parameterized filters", async () => {
+  let captured;
+  const pool={async query(sql,params){captured={sql,params};return {rowCount:0,rows:[]};}};
+  await createRestaurantService({pool}).listOrders({orgId,filters:{status:"open",order_type:"delivery",search:"Asha"}});
+  assert.match(captured.sql,/o.organization_id=\$1/);
+  assert.match(captured.sql,/o.status=\$2/);
+  assert.match(captured.sql,/o.order_type=\$3/);
+  assert.match(captured.sql,/ilike \$4/);
+  assert.deepEqual(captured.params,[orgId,"open","delivery","%Asha%"]);
+});

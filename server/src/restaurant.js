@@ -21,6 +21,22 @@ const openOrderSchema = z.object({
   customer_id: uuid.nullable().optional(),
   idempotency_key: z.string().trim().min(8).max(200).optional()
 });
+const serviceOrderSchema = z.object({
+  order_type: z.enum(["takeaway","delivery"]),
+  customer_name: z.string().trim().min(1).max(120),
+  customer_phone: z.string().trim().min(1).max(40),
+  delivery_address: z.string().trim().max(500).nullable().optional(),
+  idempotency_key: z.string().trim().min(8).max(200)
+}).refine(body => body.order_type !== "delivery" || Boolean(body.delivery_address?.trim()), {
+  message: "Delivery address is required.", path: ["delivery_address"]
+});
+const restaurantOrderFiltersSchema = z.object({
+  status: z.enum(["open","billed","closed","cancelled"]).optional(),
+  order_type: z.enum(["dine_in","takeaway","delivery"]).optional(),
+  from_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+  to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+  search: z.string().trim().max(100).optional()
+});
 const addItemSchema = z.object({
   product_id: uuid,
   quantity: positive,
@@ -122,6 +138,10 @@ export function buildKotSnapshot({ kotNumber, kotType = "items", order, table, i
     kot_number: String(kotNumber).padStart(3, "0"),
     kot_type: kotType,
     order_id: order.id,
+    order_type: order.order_type || "dine_in",
+    token_number: order.token_number || null,
+    customer_name: order.customer_name || null,
+    customer_phone: order.customer_phone || null,
     table_number: table.table_number,
     table_area: table.area || "Main",
     created_at: new Date().toISOString(),
@@ -318,11 +338,11 @@ async function lockOpenOrder(client, orgId, orderId) {
 
 async function loadOrder(pool, orgId, orderId) {
   const orderResult = await pool.query(
-    `select o.*,t.table_number,t.area,t.capacity,coalesce(c.name,'Walk-in customer') customer_name,
+    `select o.*,t.table_number,t.area,t.capacity,coalesce(o.customer_name,c.name,'Walk-in customer') customer_name,
       inv.invoice_number,inv.status invoice_status,inv.grand_total invoice_grand_total,inv.paid_total invoice_paid_total,
       inv.tax_total invoice_tax_total,inv.discount_total invoice_discount_total,inv.subtotal invoice_subtotal,inv.tax_snapshot invoice_tax_snapshot
     from restaurant_orders o
-    join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
+    left join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
     left join customers c on c.organization_id=o.organization_id and c.id=o.customer_id
     left join invoices inv on inv.organization_id=o.organization_id and inv.id=o.invoice_id
     where o.organization_id=$1 and o.id=$2`,
@@ -555,6 +575,72 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         await audit(client, req, "update", "restaurant_product_options", productId, before, after);
         return { option_set: after, idempotent: false };
       });
+    },
+
+    async createServiceOrder({ orgId, userId, body, req }) {
+      return inTransaction(pool, orgId, async client => {
+        const prior = await client.query(
+          `select * from restaurant_orders where organization_id=$1 and idempotency_key=$2 for update`,
+          [orgId, body.idempotency_key]
+        );
+        if (prior.rowCount) {
+          const order = prior.rows[0];
+          if (order.order_type !== body.order_type || order.customer_name !== body.customer_name ||
+              order.customer_phone !== body.customer_phone || (order.delivery_address || null) !== (body.delivery_address || null)) {
+            throw operationError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used for a different order.");
+          }
+          return { order, idempotent: true };
+        }
+        const storeId = await activeStore(client, orgId);
+        const dateResult = await client.query(
+          `select (now() at time zone coalesce(timezone,'Asia/Kolkata'))::date token_date
+            from organizations where id=$1`,
+          [orgId]
+        );
+        const tokenDate = dateResult.rows[0].token_date;
+        const tokenResult = await client.query(
+          `insert into restaurant_daily_tokens(organization_id,store_id,token_date,last_token)
+            values($1,$2,$3,1)
+            on conflict(organization_id,store_id,token_date)
+            do update set last_token=restaurant_daily_tokens.last_token+1,updated_at=now()
+            returning last_token`,
+          [orgId,storeId,tokenDate]
+        );
+        const inserted = await client.query(
+          `insert into restaurant_orders
+            (organization_id,store_id,table_id,order_type,customer_name,customer_phone,
+             delivery_address,token_date,token_number,idempotency_key,created_by)
+            values($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
+          [orgId,storeId,body.order_type,body.customer_name,body.customer_phone,
+           body.order_type==="delivery"?body.delivery_address:null,tokenDate,
+           Number(tokenResult.rows[0].last_token),body.idempotency_key,userId]
+        );
+        const order=inserted.rows[0];
+        await audit(client,req,"create","restaurant_order",order.id,null,order);
+        return {order,idempotent:false};
+      });
+    },
+
+    async listOrders({ orgId, filters }) {
+      const values=[orgId],clauses=["o.organization_id=$1"];
+      if(filters.status){values.push(filters.status);clauses.push(`o.status=$${values.length}`);}
+      if(filters.order_type){values.push(filters.order_type);clauses.push(`o.order_type=$${values.length}`);}
+      if(filters.from_date){values.push(filters.from_date);clauses.push(`o.created_at >= $${values.length}::date`);}
+      if(filters.to_date){values.push(filters.to_date);clauses.push(`o.created_at < ($${values.length}::date + interval '1 day')`);}
+      if(filters.search){values.push(`%${filters.search}%`);clauses.push(`(o.customer_name ilike $${values.length} or o.customer_phone ilike $${values.length} or o.token_number::text ilike $${values.length} or t.table_number ilike $${values.length})`);}
+      const result=await pool.query(
+        `select o.id,o.store_id,o.table_id,o.order_type,o.customer_name,o.customer_phone,
+          o.delivery_address,o.token_date,o.token_number,o.status,o.created_at,o.version,
+          t.table_number,count(distinct oi.id)::int item_count,
+          coalesce(sum(oi.quantity*oi.unit_price_snapshot),0)::numeric(18,4) order_total
+        from restaurant_orders o
+        left join restaurant_tables t on t.organization_id=o.organization_id and t.id=o.table_id
+        left join restaurant_order_items oi on oi.organization_id=o.organization_id and oi.order_id=o.id
+        where ${clauses.join(" and ")}
+        group by o.id,t.table_number order by o.created_at desc,o.id desc limit 200`,
+        values
+      );
+      return {items:result.rows};
     },
 
     async listTables(orgId) {
@@ -824,9 +910,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           return { kot: prior.rows[0], idempotent: true };
         }
         const order = await lockOpenOrder(client, orgId, orderId);
-        const table = (await client.query(
-          "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
-          [orgId, order.table_id])).rows[0];
+        const table = order.table_id
+          ? (await client.query(
+              "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
+              [orgId, order.table_id])).rows[0]
+          : { table_number: order.order_type === "delivery" ? "Delivery" : "Takeaway", area: order.order_type };
         const items = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 " +
           "and quantity>sent_quantity order by created_at,id for update",
@@ -870,9 +958,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           return { kot: prior.rows[0], idempotent: true };
         }
         const order = await lockOpenOrder(client, orgId, orderId);
-        const table = (await client.query(
-          "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
-          [orgId, order.table_id])).rows[0];
+        const table = order.table_id
+          ? (await client.query(
+              "select table_number,area from restaurant_tables where organization_id=$1 and id=$2",
+              [orgId, order.table_id])).rows[0]
+          : { table_number: order.order_type === "delivery" ? "Delivery" : "Takeaway", area: order.order_type };
         const itemResult = await client.query(
           "select * from restaurant_order_items where organization_id=$1 and order_id=$2 and id=$3 for update",
           [orgId, orderId, itemId]);
@@ -1234,11 +1324,13 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       const result = await pool.query(
         `select k.id,k.organization_id,k.order_id,k.table_id,k.kot_number,k.kot_type,k.kot_type kind,
           k.status,k.snapshot,coalesce(k.snapshot->'items','[]'::jsonb) items,
+          o.order_type,o.token_number,o.customer_name,o.customer_phone,
           t.table_number,t.area,k.created_at,k.preparing_at,k.ready_at,k.served_at
         from restaurant_kots k
-        join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id and t.is_active=true
+        left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id and t.is_active=true
         join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
         where k.organization_id=$1
+          and (k.table_id is null or t.is_active=true)
           and o.store_id=(
             select s.id from stores s
             where s.organization_id=k.organization_id and s.is_active=true
@@ -1257,9 +1349,9 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           `select k.*
           from restaurant_kots k
           join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id
-          join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
+          left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id
           where k.organization_id=$1 and k.id=$2
-            and t.is_active=true
+            and (k.table_id is null or t.is_active=true)
             and o.store_id=(
               select s.id from stores s
               where s.organization_id=k.organization_id and s.is_active=true
@@ -1300,8 +1392,8 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
 
     async printableKot({ orgId, kotId }) {
       const result = await pool.query(
-        "select k.*,t.table_number,t.area,o.status order_status,o.created_at order_created_at " +
-        "from restaurant_kots k join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id " +
+        "select k.*,t.table_number,t.area,o.order_type,o.token_number,o.customer_name,o.customer_phone,o.status order_status,o.created_at order_created_at " +
+        "from restaurant_kots k left join restaurant_tables t on t.organization_id=k.organization_id and t.id=k.table_id " +
         "join restaurant_orders o on o.organization_id=k.organization_id and o.id=k.order_id " +
         "where k.organization_id=$1 and k.id=$2",
         [orgId, kotId]);
@@ -1420,6 +1512,15 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
       productId: req.params.productId, body, req
     });
   }));
+  router.get("/orders", endpoint(req => {
+    const filters=parseBody(restaurantOrderFiltersSchema,req.query);
+    if(filters.from_date&&filters.to_date&&filters.from_date>filters.to_date)throw operationError("VALIDATION_ERROR","From date must be on or before to date.");
+    return service.listOrders({orgId:req.user.orgId,filters});
+  }));
+  router.post("/orders", endpoint((req,res)=>{
+    const body=parseBody(serviceOrderSchema,req);
+    return service.createServiceOrder({orgId:req.user.orgId,userId:req.user.sub,body,req});
+  },true));
   router.get("/tables", endpoint((req) => service.listTables(req.user.orgId)));
   router.post("/tables", ownerOnly, endpoint((req, res) => {
     const body = parseBody(tableCreateSchema, req);

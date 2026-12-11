@@ -94,9 +94,19 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const menuOptionsChecksum = createHash("sha256").update(menuOptionsMigration, "utf8").digest("hex");
+  const takeawayMigration = await fs.readFile(
+    new URL("../migrations/0008_restaurant_takeaway_delivery_orders.sql", import.meta.url),
+    "utf8"
+  );
+  const takeawayChecksum = createHash("sha256").update(takeawayMigration, "utf8").digest("hex");
+  const takeawayMigration = await fs.readFile(
+    new URL("../migrations/0008_restaurant_takeaway_delivery_orders.sql", import.meta.url),
+    "utf8"
+  );
+  const takeawayChecksum = createHash("sha256").update(takeawayMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
-  assert.match(result.stdout, /Discovered repository migration files: 7/);
+  assert.match(result.stdout, /Discovered repository migration files: 8/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
@@ -104,6 +114,8 @@ test("status is explicitly repository-only and reports the uninspected baseline"
   assert.ok(result.stdout.includes(`5: 0005_restaurant_payment_idempotency.sql ${paymentChecksum}`));
   assert.ok(result.stdout.includes(`6: 0006_restaurant_kitchen_display.sql ${kitchenChecksum}`));
   assert.ok(result.stdout.includes(`7: 0007_restaurant_menu_variants_addons.sql ${menuOptionsChecksum}`));
+  assert.ok(result.stdout.includes(`8: 0008_restaurant_takeaway_delivery_orders.sql ${takeawayChecksum}`));
+  assert.ok(result.stdout.includes(`8: 0008_restaurant_takeaway_delivery_orders.sql ${takeawayChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -114,7 +126,7 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 7/);
+  assert.match(result.stdout, /Discovered repository migration files: 8/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
@@ -122,6 +134,8 @@ test("plan lists repository candidates only and does not infer pending migration
   assert.match(result.stdout, /5: 0005_restaurant_payment_idempotency\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /6: 0006_restaurant_kitchen_display\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /7: 0007_restaurant_menu_variants_addons\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /8: 0008_restaurant_takeaway_delivery_orders\.sql [a-f0-9]{64}/);
+  assert.match(result.stdout, /8: 0008_restaurant_takeaway_delivery_orders\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
 });
@@ -159,7 +173,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode, restaurant, payment, kitchen and menu migrations are discovered as versions 3 through 7", async () => {
+test("business mode, restaurant, payment, kitchen and menu migrations are discovered as versions 3 through 8", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );

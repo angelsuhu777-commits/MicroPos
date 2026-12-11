@@ -167,3 +167,17 @@ Continue with the local owner after changing the organization to **Restaurant** 
 7. Edit the menu options again and confirm already-open order lines and existing invoice descriptions keep their original snapshots.
 
 The menu editor is owner-only. Table staff can read active option configuration for order entry, but cannot create or change menu options. The feature is Restaurant-only; the Retail module list and POST /api/sales remain unchanged.
+
+
+## 13. Takeaway and delivery click-through
+
+1. Change the local organization to **Restaurant** mode.
+2. Open **Takeaway & delivery**. The local seed includes sample Takeaway and Delivery orders with daily tokens.
+3. Create a takeaway order with customer name and phone. Confirm the active store assigns the next daily token.
+4. Create a delivery order and confirm the address is required. Try status, order type, date range and customer/phone/token filters.
+5. Open an order, add menu items and optional variants/add-ons, then send its KOT.
+6. Confirm the Kitchen display shows order type and token instead of a table number.
+7. Bill the order and record payment through the existing restaurant bill/payment flow. Confirm no delivery fee is added.
+8. Switch to Retail mode and confirm the Orders module is absent and server-side restaurant-mode checks still reject direct requests.
+
+No delivery charge or aggregator integration is included.

@@ -90,6 +90,8 @@ export const api={
   openRestaurantTable:(id,body)=>request("/api/restaurant/tables/"+encodeURIComponent(id)+"/open",{method:"POST",body:JSON.stringify(body)}),
   restaurantTableOrder:(id)=>request("/api/restaurant/tables/"+encodeURIComponent(id)+"/order"),
   restaurantOrder:(id)=>request("/api/restaurant/orders/"+encodeURIComponent(id)),
+  restaurantOrders:filters=>{const params=new URLSearchParams(Object.entries(filters||{}).filter(([,value])=>value!==""&&value!=null));const query=params.toString();return request("/api/restaurant/orders"+(query?"?"+query:""));},
+  createRestaurantOrder:body=>request("/api/restaurant/orders",{method:"POST",body:JSON.stringify(body)}),
   addRestaurantOrderItem:(id,body)=>request("/api/restaurant/orders/"+encodeURIComponent(id)+"/items",{method:"POST",body:JSON.stringify(body)}),
   updateRestaurantOrderItem:(orderId,itemId,body)=>request("/api/restaurant/orders/"+encodeURIComponent(orderId)+"/items/"+encodeURIComponent(itemId),{method:"PATCH",body:JSON.stringify(body)}),
   removeRestaurantOrderItem:(orderId,itemId)=>request("/api/restaurant/orders/"+encodeURIComponent(orderId)+"/items/"+encodeURIComponent(itemId),{method:"DELETE"}),
