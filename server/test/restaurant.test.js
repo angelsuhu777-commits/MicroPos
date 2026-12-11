@@ -570,6 +570,49 @@ test("billOrder applies percentage discount and persists its reason without chan
   assert.equal(result.order.status, "billed");
 });
 
+test("billOrder rejects a fixed discount greater than the item subtotal before creating an invoice", async () => {
+  const { state, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 3, sent_quantity: 3, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+    }]
+  });
+  let saleCalls = 0;
+  await assert.rejects(
+    createRestaurantService({ pool, executeSale: async () => { saleCalls++; }, saleHelpers: {} })
+      .billOrder({
+        orgId, orderId,
+        body: { version: 3, discount_type: "fixed", discount_value: 75.01, idempotency_key: "restaurant-discount-too-large" },
+        req: req()
+      }),
+    error => error.code === "DISCOUNT_EXCEEDS_SUBTOTAL"
+  );
+  assert.equal(saleCalls, 0);
+  assert.equal(state.order.status, "open");
+});
+
+test("orderInvoice returns payment breakdown grouped by method", async () => {
+  const invoice = { id: invoiceId, restaurant_discount_reason: "Lunch promotion" };
+  const pool = {
+    async query(sql) {
+      if (/join invoices/i.test(sql)) return { rowCount: 1, rows: [invoice] };
+      if (/from invoice_items/i.test(sql)) return { rowCount: 0, rows: [] };
+      if (/from payments/i.test(sql)) return { rowCount: 3, rows: [
+        { method: "cash", amount: "20.0000" },
+        { method: "upi", amount: "30.0000" },
+        { method: "cash", amount: "5.0000" }
+      ] };
+      throw new Error("Unexpected invoice query: " + sql);
+    }
+  };
+  const result = await createRestaurantService({ pool }).orderInvoice({ orgId, orderId });
+  assert.equal(result.invoice.restaurant_discount_reason, "Lunch promotion");
+  assert.deepEqual(result.payment_breakdown, [
+    { method: "cash", amount: "25.0000", count: 2 },
+    { method: "upi", amount: "30.0000", count: 1 }
+  ]);
+});
+
 test("billOrder matches invoice financial lines as a multiset and labels identical lines deterministically", async () => {
   const cases = [
     {
