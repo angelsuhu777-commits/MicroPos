@@ -1783,12 +1783,15 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
     },
 
     async listRawMaterials(orgId) {
-      const storeResult = await pool.query(
-        `select id from stores where organization_id=$1 and is_active=true order by created_at,id limit 1`,
+      const result = await pool.query(
+        `select s.id store_id from stores s
+          where s.organization_id=$1 and s.is_active=true
+          order by s.created_at,s.id limit 1`,
         [orgId]
       );
-      if (!storeResult.rowCount) throw operationError("STORE_NOT_FOUND", "Active store not found.");
-      const result = await pool.query(
+      if (!result.rowCount) throw operationError("STORE_NOT_FOUND", "Active store not found.");
+      const storeId = result.rows[0].store_id;
+      const materials = await pool.query(
         `select m.id,m.name,m.unit_code,m.low_stock_threshold,m.version,m.is_active,
           coalesce(b.quantity,0)::numeric(19,4) stock,
           coalesce(b.version,0)::int balance_version,
@@ -1798,9 +1801,9 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           on b.organization_id=m.organization_id and b.raw_material_id=m.id and b.store_id=$2
         where m.organization_id=$1 and m.is_active=true
         order by m.name,m.id`,
-        [orgId, storeResult.rows[0].id]
+        [orgId, storeId]
       );
-      return { store_id: storeResult.rows[0].id, items: result.rows };
+      return { store_id: storeId, items: materials.rows };
     },
 
     async createRawMaterial({ orgId, userId, body, req }) {
@@ -1820,6 +1823,14 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
             throw operationError("IDEMPOTENCY_CONFLICT", "This inventory request key was used for a different action.");
           }
           return { material: prior.rows[0].response_snapshot, idempotent: true };
+        }
+        const duplicate = await client.query(
+          `select id from restaurant_raw_materials
+            where organization_id=$1 and lower(trim(name))=lower(trim($2)) for update`,
+          [orgId, body.name]
+        );
+        if (duplicate.rowCount) {
+          throw operationError("RAW_MATERIAL_DUPLICATE", "A raw material with that name already exists.");
         }
         const inserted = await client.query(
           `insert into restaurant_raw_materials
@@ -2288,6 +2299,7 @@ function sendOperationError(res, error, fail) {
     PRODUCT_NOT_FOUND: 404,
     INSUFFICIENT_STOCK: 409,
     RAW_MATERIAL_NOT_FOUND: 404,
+    RAW_MATERIAL_DUPLICATE: 409,
     INSUFFICIENT_RAW_MATERIAL: 409,
     ORDER_NOT_FOUND: 404,
     RESERVATION_NOT_FOUND: 404,
@@ -2335,6 +2347,9 @@ function sendOperationError(res, error, fail) {
     }
     if (constraint.includes("idempotency")) {
       return fail(res, 409, "IDEMPOTENCY_CONFLICT", "This idempotency key has already been used for a different request.");
+    }
+    if (constraint === "ux_restaurant_raw_materials_org_name") {
+      return fail(res, 409, "RAW_MATERIAL_DUPLICATE", "A raw material with that name already exists.");
     }
     if (constraint.includes("table_number")) {
       return fail(res, 409, "DUPLICATE_TABLE", "A table with that number already exists in this store.");
