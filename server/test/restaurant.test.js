@@ -560,8 +560,8 @@ test("billOrder matches invoice financial lines as a multiset and labels identic
         { id: "line-half", product_id: productId, quantity: "1.0000", unit_price: "20.0000", description: "Tea" }
       ],
       expectedDescriptions: [
-        { id: "line-half", description: "Tea — Half" },
-        { id: "line-full", description: "Tea — Full" }
+        { id: "line-full", description: "Tea — Full" },
+        { id: "line-half", description: "Tea — Half" }
       ]
     },
     {
