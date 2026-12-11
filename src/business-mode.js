@@ -50,9 +50,10 @@ export function getVisibleModules({ businessMode, modules, role, permissions }) 
   return modules.filter((module) => {
     if (!modeModules.has(module.id)) return false;
     if (permittedModules.has(module.id)) return true;
-    return module.id === "kitchen" &&
-      role !== "owner" &&
-      Array.isArray(permissions) &&
-      (permissions.includes("tables") || permissions.includes("kitchen"));
+    if (role === "owner" || !Array.isArray(permissions)) return false;
+    if (module.id === "kitchen") {
+      return permissions.includes("tables") || permissions.includes("kitchen");
+    }
+    return module.id === "restaurant-reports" && permissions.includes("reports");
   });
 }
