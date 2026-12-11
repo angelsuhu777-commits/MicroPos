@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
-  assertItemRemovable, buildKotSnapshot, createRestaurantAccessMiddleware,
+  assertItemRemovable, buildKotSnapshot, buildTokenDisplayStatus, createRestaurantAccessMiddleware,
   createRestaurantService, nextKotNumber, resolveMenuSelection, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
 import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
@@ -1198,6 +1198,61 @@ test("takeaway and delivery token allocation is transactional and idempotent", a
   assert.ok(calls.some(call=>/for update/.test(call.sql)));
   assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
   assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("token display maps KOT and order states to customer-facing progress", () => {
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "open", kotStatuses: [] }), "received");
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "open", kotStatuses: ["new"] }), "received");
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "open", kotStatuses: ["new", "preparing"] }), "preparing");
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "open", kotStatuses: ["preparing", "ready"] }), "ready");
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "open", kotStatuses: ["served"] }), "completed");
+  assert.equal(buildTokenDisplayStatus({ orderStatus: "closed", kotStatuses: ["ready"] }), "completed");
+});
+
+test("token display lists today's active-store service tokens without customer details", async () => {
+  let captured;
+  const pool = {
+    async query(sql, params) {
+      captured = { sql, params };
+      return { rowCount: 2, rows: [
+        { id: "order-a", token_date: "2026-12-11", token_number: 4, order_type: "takeaway", order_status: "open", created_at: "2026-12-11T09:00:00Z", kot_statuses: ["preparing"] },
+        { id: "order-b", token_date: "2026-12-11", token_number: 5, order_type: "delivery", order_status: "open", created_at: "2026-12-11T09:05:00Z", kot_statuses: ["ready"] }
+      ] };
+    }
+  };
+  const result = await createRestaurantService({ pool }).listTokenDisplay(orgId);
+  assert.deepEqual(captured.params, [orgId]);
+  assert.match(captured.sql, /o\.organization_id=\$1/);
+  assert.match(captured.sql, /o\.token_date=/);
+  assert.match(captured.sql, /o\.order_type in \('takeaway','delivery'\)/);
+  assert.match(captured.sql, /o\.status<>'cancelled'/);
+  assert.match(captured.sql, /s\.is_active=true/);
+  assert.match(captured.sql, /order by o\.token_number asc/);
+  assert.deepEqual(result.items.map(item => [item.token_number, item.order_type, item.status]), [
+    [4, "takeaway", "preparing"], [5, "delivery", "ready"]
+  ]);
+  assert.equal(Object.hasOwn(result.items[0], "customer_name"), false);
+  assert.equal(Object.hasOwn(result.items[0], "customer_phone"), false);
+});
+
+test("token display is visible only in Restaurant mode to Kitchen-permission staff", () => {
+  const modules = [
+    { id: "token-display" },
+    { id: "kitchen" },
+    { id: "tables" }
+  ];
+  const kitchenStaff = getVisibleModules({
+    businessMode: "restaurant", modules, role: "cashier", permissions: ["kitchen"]
+  });
+  const tablesOnly = getVisibleModules({
+    businessMode: "restaurant", modules, role: "cashier", permissions: ["tables"]
+  });
+  const retail = getVisibleModules({
+    businessMode: "retail", modules, role: "owner", permissions: []
+  });
+  assert.deepEqual(kitchenStaff.map(item => item.id), ["token-display", "kitchen"]);
+  assert.deepEqual(tablesOnly.map(item => item.id), ["kitchen", "tables"]);
+  assert.deepEqual(retail, []);
 });
 
 test("service order list is organization scoped and uses parameterized filters", async () => {
