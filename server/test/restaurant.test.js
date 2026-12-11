@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
   assertItemRemovable, buildKotSnapshot, buildTokenDisplayStatus, createRestaurantAccessMiddleware,
-  createRestaurantService, nextKotNumber, resolveMenuSelection, unsentQuantity, validateEditableQuantity
+  createRestaurantService, deductRestaurantRecipeMaterials, nextKotNumber,
+  resolveMenuSelection, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
 import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
 
@@ -798,28 +799,56 @@ test("Restaurant recipe save validates active organization materials and uses op
   assert.ok(calls.some(call=>/insert into audit_logs/.test(call.sql)));
 });
 
-test("Restaurant recipe deductions aggregate ingredients, lock balances and reject shortages before mutation", async () => {
+test("Restaurant recipe deductions aggregate per product, lock balances and record stock movements", async () => {
   const materialId="10000000-0000-4000-8000-000000000013";
   const materialRow={raw_material_id:materialId,material_name:"Rice",unit_code:"kg",quantity_per_product:"0.2500",product_id:productId};
   const calls=[];
-  let writes=0;
+  let quantity=2;
   const client={
     async query(sql,params=[]){
       calls.push({sql,params});
       if(/from restaurant_product_recipe_items ri/.test(sql))return {rowCount:1,rows:[materialRow]};
-      if(/from restaurant_raw_material_balances/.test(sql))return {rowCount:1,rows:[{raw_material_id:materialId,quantity:"0.4000"}]};
-      if(/insert into restaurant_raw_material_balances/.test(sql)||/insert into restaurant_raw_material_movements/.test(sql)||/insert into audit_logs/.test(sql)){writes++;return {rowCount:1,rows:[]};}
+      if(/from restaurant_raw_material_balances/.test(sql))return {rowCount:1,rows:[{raw_material_id:materialId,quantity:String(quantity)}]};
+      if(/insert into restaurant_raw_material_balances/.test(sql)){quantity=Number(params[3]);return {rowCount:1,rows:[]};}
+      if(/insert into restaurant_raw_material_movements/.test(sql))return {rowCount:1,rows:[{id:"movement-recipe"}]};
+      if(/insert into audit_logs/.test(sql))return {rowCount:1,rows:[]};
       throw new Error("Unexpected SQL: "+sql);
     }
   };
-  const service=createRestaurantService({pool:{connect:async()=>client}});
+  const result=await deductRestaurantRecipeMaterials(client,{
+    orgId,storeId:"store-a",billableItems:[
+      {product_id:productId,quantity:2},{product_id:productId,quantity:1}
+    ],invoiceId,userId,req:req()
+  });
+  assert.equal(result[0].quantity,0.75);
+  assert.equal(quantity,1.25);
+  assert.ok(calls.some(call=>/order by b\.raw_material_id for update/i.test(call.sql)));
+  assert.ok(calls.some(call=>/movement_type,quantity[\s\S]*'recipe_deduction'/i.test(call.sql)));
+  assert.equal(calls.filter(call=>/insert into audit_logs/.test(call.sql)).length,1);
+});
+
+test("Restaurant recipe deductions reject insufficient raw material before any stock write", async () => {
+  const materialId="10000000-0000-4000-8000-000000000013";
+  const calls=[];
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(/from restaurant_product_recipe_items ri/.test(sql))return {rowCount:1,rows:[{
+        raw_material_id:materialId,material_name:"Rice",unit_code:"kg",
+        quantity_per_product:"0.2500",product_id:productId
+      }]};
+      if(/from restaurant_raw_material_balances/.test(sql))return {rowCount:1,rows:[{raw_material_id:materialId,quantity:"0.4000"}]};
+      throw new Error("Unexpected SQL: "+sql);
+    }
+  };
   await assert.rejects(
-    service.billOrder({orgId,orderId,body:{version:3,idempotency_key:"bill-recipe-shortage"},req:req()}),
-    error=>error.code==="SALE_SERVICE_NOT_CONFIGURED"
+    deductRestaurantRecipeMaterials(client,{
+      orgId,storeId:"store-a",billableItems:[{product_id:productId,quantity:2}],
+      invoiceId,userId,req:req()
+    }),
+    error=>error.code==="INSUFFICIENT_RAW_MATERIAL"&&error.details.available===0.4
   );
-  // Recipe deduction is exercised through the service's billing transaction in the focused helper test below.
-  assert.equal(writes,0);
-  assert.ok(calls.length>=0);
+  assert.equal(calls.some(call=>/insert into restaurant_raw_material_balances|insert into restaurant_raw_material_movements|insert into audit_logs/.test(call.sql)),false);
 });
 
 test("billOrder rejects unsent quantities and tells the caller to send KOT first", async () => {
