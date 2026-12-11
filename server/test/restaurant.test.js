@@ -51,6 +51,32 @@ test("Restaurant grants owners automatically and staff only with tables permissi
   assert.equal(denied.failure.code, "FORBIDDEN");
 });
 
+test("Restaurant inventory routes require inventory permission", async () => {
+  const allowed=await checkAccess("restaurant",{orgId,role:"inventory",permissions:["inventory"]},["inventory"]);
+  const denied=await checkAccess("restaurant",{orgId,role:"cashier",permissions:["tables"]},["inventory"]);
+  const retail=await checkAccess("retail",{orgId,role:"owner",permissions:[]},["inventory"]);
+  assert.equal(allowed.passed,true);
+  assert.equal(denied.passed,false);
+  assert.equal(denied.failure.code,"FORBIDDEN");
+  assert.equal(retail.passed,false);
+  assert.equal(retail.failure.code,"RESTAURANT_MODE_REQUIRED");
+});
+
+test("migration 0012 adds raw material balances, movements, recipes and idempotency", async () => {
+  const migration=await fs.readFile(new URL("../migrations/0012_restaurant_inventory_recipes.sql",import.meta.url),"utf8");
+  const schema=await fs.readFile(new URL("../../database/schema.sql",import.meta.url),"utf8");
+  for(const table of ["restaurant_raw_materials","restaurant_raw_material_balances","restaurant_raw_material_movements","restaurant_product_recipes","restaurant_product_recipe_items","restaurant_inventory_requests"]){
+    assert.match(migration,new RegExp("create table if not exists "+table,"i"));
+  }
+  assert.match(migration,/quantity_per_product numeric\(19,4\) not null check \(quantity_per_product > 0\)/i);
+  assert.match(migration,/movement_type text not null check \(movement_type in \('stock_in','recipe_deduction','adjustment'\)\)/i);
+  assert.match(migration,/unique \(organization_id,product_id\)/i);
+  assert.match(migration,/unique \(organization_id,idempotency_key\)/i);
+  assert.match(migration,/references products\(organization_id,id\)/i);
+  assert.match(migration,/references stores\(organization_id,id\)/i);
+  assert.ok(schema.includes(migration.trim()));
+});
+
 test("restaurant reports are available only in Restaurant mode", () => {
   const restaurant = getVisibleModules({
     businessMode: "restaurant",
