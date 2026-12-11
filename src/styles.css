@@ -87,6 +87,8 @@ main{max-width:1500px;margin:auto}.mobile-head{display:none}.workspace-shell{pad
  .no-print,.topbar,.sidebar,.bottom-nav,.mobile-head{display:none!important}
  .invoice-brand,.invoice-meta,.invoice-customer,.invoice-table,.invoice-totals,.invoice-thanks{break-inside:avoid!important;page-break-inside:avoid!important}
  .invoice-table tr{break-inside:avoid!important;page-break-inside:avoid!important}
+ body.restaurant-invoice-printing #invoice-paper{page:restaurant-receipt}
+ @page restaurant-receipt{size:auto;margin:2mm}
 }
 
 
