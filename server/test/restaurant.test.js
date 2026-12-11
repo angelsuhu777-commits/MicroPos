@@ -987,7 +987,7 @@ test("Kitchen module is restaurant-only and Retail module list remains unchanged
   const retailKitchenStaff = getVisibleModules({
     businessMode: "retail", modules, role: "cashier", permissions: ["kitchen"]
   });
-  assert.deepEqual(kitchenStaff.map((module) => module.id), ["kitchen"]);
+  assert.deepEqual(kitchenStaff.map((module) => module.id), ["kitchen", "token-display"]);
   assert.deepEqual(tablesStaff.map((module) => module.id), ["tables", "kitchen"]);
   assert.deepEqual(retailKitchenStaff, []);
 });
