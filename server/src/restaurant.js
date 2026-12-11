@@ -1120,13 +1120,13 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           decimalToUnits(line.unit_price).toString()
         ].join(":");
         const expectedLines = new Map();
-        let expectedSubtotalUnits = 0n;
+        let expectedSubtotalProductUnits = 0n;
         for (const item of itemResult.rows) {
           const quantity = Number(item.quantity) - Number(item.cancelled_quantity);
           if (quantity <= 0) continue;
           const quantityUnits = decimalToUnits(quantity);
           const priceUnits = decimalToUnits(item.unit_price_snapshot);
-          expectedSubtotalUnits += (quantityUnits * priceUnits + 5000n) / 10000n;
+          expectedSubtotalProductUnits += quantityUnits * priceUnits;
           const key = financialKey({
             product_id: item.product_id,
             quantity,
@@ -1144,6 +1144,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         const matches =
           expectedLines.size === actualLines.size &&
           [...expectedLines].every(([key, items]) => actualLines.get(key)?.length === items.length);
+        const expectedSubtotalUnits = (expectedSubtotalProductUnits + 5000n) / 10000n;
         if (!matches || decimalToUnits(invoice.subtotal) !== expectedSubtotalUnits) {
           throw operationError("INVOICE_OPTION_LINE_MISSING",
             "The invoice totals or lines do not match the table order items.");
