@@ -208,3 +208,14 @@ The local seed adds T4-MOVE and T5-MERGE as empty walkthrough tables. These oper
 ## 16. Restaurant Phase 1E — reporting
 
 Stage 5 adds a Restaurant-mode reporting view backed by the organization-scoped restaurant order and invoice records. Use a date range to review billed sales, order counts and average bill value; compare dine-in, takeaway and delivery; review payment methods and item sales. Open and unbilled orders are operational activity, not completed sales. Reports are read-only and do not alter invoices, payments, inventory, or the shared Retail reporting endpoint.
+
+## 17. Restaurant Phase 1F — staff permissions
+
+1. Sign in as the organization owner while the organization is in Restaurant mode and open **Settings → Users & roles**.
+2. Select a non-owner staff member. The Modules column shows separate Billing, Customers, Inventory, Tables, Kitchen and Reports permissions. Owner rows remain full-access and cannot be edited through the staff permission editor.
+3. Enable only the modules required for that staff member and select **Save permissions**. Confirm the updated permissions appear after refresh.
+4. Verify staff without Tables permission receive a forbidden response from Restaurant table/order endpoints; staff with Kitchen permission can access kitchen KOT routes. Reports require the Reports permission.
+5. Try saving an unknown permission, duplicate permission, changing your own permissions, or editing an owner. The server rejects the request.
+6. Switch to Retail mode. The Restaurant permission editor is hidden; existing Retail user role/permission behavior remains unchanged.
+
+Permission updates are organization-scoped, owner-only, validated against the server allowlist, saved transactionally and recorded in the audit log. No schema migration is required because membership permissions already use the organization_users JSONB column.
