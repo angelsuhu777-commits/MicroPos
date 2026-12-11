@@ -70,9 +70,9 @@ main{max-width:1500px;margin:auto}.mobile-head{display:none}.workspace-shell{pad
 @media print{
  @page{size:A4 portrait;margin:10mm}
  body.restaurant-invoice-printing *{visibility:hidden!important}
- body.restaurant-invoice-printing .invoice-paper,body.restaurant-invoice-printing .invoice-paper *{visibility:visible!important}
- body.restaurant-invoice-printing .invoice-paper{position:absolute!important;left:0!important;top:0!important;width:58mm!important;max-width:58mm!important;margin:0!important;padding:2mm!important;border:0!important;box-shadow:none!important;font-size:10px!important}
- body.restaurant-invoice-printing.restaurant-invoice-print-80 .invoice-paper{width:80mm!important;max-width:80mm!important}
+ body.restaurant-invoice-printing #invoice-paper,body.restaurant-invoice-printing #invoice-paper *{visibility:visible!important}
+ body.restaurant-invoice-printing #invoice-paper{position:absolute!important;left:0!important;top:0!important;width:58mm!important;max-width:58mm!important;margin:0!important;padding:2mm!important;border:0!important;box-shadow:none!important;font-size:10px!important}
+ body.restaurant-invoice-printing.restaurant-invoice-print-80 #invoice-paper{width:80mm!important;max-width:80mm!important}
  body.restaurant-invoice-printing .invoice-brand h2{font-size:14px!important}
  body.restaurant-invoice-printing .invoice-table th,body.restaurant-invoice-printing .invoice-table td{padding:4px 2px!important;font-size:9px!important}
  body.restaurant-invoice-printing .invoice-totals{width:100%!important;font-size:10px!important}
