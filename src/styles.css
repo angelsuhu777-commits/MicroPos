@@ -655,3 +655,22 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .permission-check input{width:15px;height:15px;margin:0;accent-color:var(--primary);cursor:pointer}
 .permission-check input:disabled{cursor:not-allowed}
 @media(max-width:700px){.restaurant-permission-editor{min-width:190px}.permission-checkbox-grid{grid-template-columns:repeat(2,minmax(80px,1fr));gap:8px}}
+
+.token-display-banner{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.token-display-banner>div{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:5px}
+.token-display-banner span{font-size:10px;font-weight:900;letter-spacing:.1em;color:var(--muted)}
+.token-display-banner strong{font-size:30px;letter-spacing:-.04em;color:#17233a}
+.token-display-banner small{font-size:11px;color:var(--muted)}
+.token-display-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
+.token-display-column{background:#f0f3f8;border:1px solid var(--line);border-radius:14px;padding:10px;min-height:220px}
+.token-display-column>header{display:flex;justify-content:space-between;align-items:center;padding:5px 4px 12px}
+.token-display-column>header h3{font-size:14px;margin:0}
+.token-display-column>header small{font-size:10px;color:var(--muted)}
+.token-display-column>header>strong{background:#fff;border:1px solid var(--line);border-radius:20px;padding:4px 9px;font-size:12px}
+.token-display-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:9px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.token-display-card>strong{font-size:26px;letter-spacing:-.04em;color:#17233a}
+.token-display-card>span{font-size:10px;font-weight:800;text-transform:uppercase;color:var(--muted);background:#f4f6fa;padding:6px 8px;border-radius:20px}
+.token-received>header>strong{color:#536176}.token-preparing>header>strong{color:#b66b08}.token-ready>header>strong{color:#16845c}.token-completed>header>strong{color:#235BDE}
+.token-display-empty{font-size:11px;color:var(--muted);text-align:center;padding:30px 8px}
+@media(max-width:1000px){.token-display-columns{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.token-display-banner{grid-template-columns:repeat(2,minmax(0,1fr))}.token-display-banner>div:last-child{grid-column:1/-1}.token-display-columns{grid-template-columns:1fr}.token-display-banner strong{font-size:25px}}
