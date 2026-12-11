@@ -227,7 +227,7 @@ test("Tables and Kitchen are present only in Restaurant; the Retail module list 
   ];
 
   assert.deepEqual(BUSINESS_MODE_MODULES.retail, retailModules);
-  const restaurantOnlyModules = ["tables", "orders", "kitchen", "menu", "restaurant-reports"];
+  const restaurantOnlyModules = ["tables", "orders", "kitchen", "token-display", "menu", "restaurant-reports"];
   assert.deepEqual(BUSINESS_MODE_MODULES.restaurant, [
     ...retailModules,
     ...restaurantOnlyModules
