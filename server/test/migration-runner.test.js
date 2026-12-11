@@ -106,7 +106,7 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const tableOperationsChecksum = createHash("sha256").update(tableOperationsMigration, "utf8").digest("hex");
-  assert.match(result.stdout, /Discovered repository migration files: 9/);
+  assert.match(result.stdout, /Discovered repository migration files: 10/);
   assert.ok(result.stdout.includes(`1: 0001_create_supplier_payments.sql ${checksum}`));
   assert.ok(result.stdout.includes(`2: 0002_create_customer_payments.sql ${customerChecksum}`));
   assert.ok(result.stdout.includes(`3: 0003_add_business_mode.sql ${businessModeChecksum}`));
@@ -116,6 +116,12 @@ test("status is explicitly repository-only and reports the uninspected baseline"
   assert.ok(result.stdout.includes(`7: 0007_restaurant_menu_variants_addons.sql ${menuOptionsChecksum}`));
   assert.ok(result.stdout.includes(`8: 0008_restaurant_takeaway_delivery_orders.sql ${takeawayChecksum}`));
   assert.ok(result.stdout.includes(`9: 0009_restaurant_table_move_merge.sql ${tableOperationsChecksum}`));
+  const billOptionsMigration = await fs.readFile(
+    new URL("../migrations/0010_restaurant_bill_options.sql", import.meta.url),
+    "utf8"
+  );
+  const billOptionsChecksum = createHash("sha256").update(billOptionsMigration, "utf8").digest("hex");
+  assert.ok(result.stdout.includes(`10: 0010_restaurant_bill_options.sql ${billOptionsChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
   assert.match(result.stdout, /does not imply that the database is fresh or uninitialized/);
@@ -126,7 +132,7 @@ test("plan lists repository candidates only and does not infer pending migration
   const result = runCommand("plan");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Candidate migration order \(repository files only; not a database execution plan\)/);
-  assert.match(result.stdout, /Discovered repository migration files: 9/);
+  assert.match(result.stdout, /Discovered repository migration files: 10/);
   assert.match(result.stdout, /1: 0001_create_supplier_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /2: 0002_create_customer_payments\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /3: 0003_add_business_mode\.sql [a-f0-9]{64}/);
@@ -173,7 +179,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode, restaurant, payment, kitchen, menu, takeaway and table-operation migrations are discovered as versions 3 through 9", async () => {
+test("business mode, restaurant, payment, kitchen, menu, takeaway, table-operation and bill-option migrations are discovered as versions 3 through 10", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );
@@ -215,9 +221,19 @@ test("business mode, restaurant, payment, kitchen, menu, takeaway and table-oper
     .update(tableOperationsSql, "utf8")
     .digest("hex");
   assert.equal(tableOperationsMigration?.checksum, tableOperationsChecksum);
+  const billOptionsMigration = migrations.find(
+    (migration) => migration.filename === "0010_restaurant_bill_options.sql"
+  );
+  assert.equal(billOptionsMigration?.version, 10);
+  const billOptionsSql = await fs.readFile(
+    new URL("../migrations/0010_restaurant_bill_options.sql", import.meta.url),
+    "utf8"
+  );
+  const billOptionsChecksum = createHash("sha256").update(billOptionsSql, "utf8").digest("hex");
+  assert.equal(billOptionsMigration?.checksum, billOptionsChecksum);
   assert.deepEqual(
     migrations.map((migration) => migration.version),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   );
   assert.deepEqual(
     migrations.map((migration) => migration.filename),
@@ -231,6 +247,7 @@ test("business mode, restaurant, payment, kitchen, menu, takeaway and table-oper
       "0007_restaurant_menu_variants_addons.sql",
       "0008_restaurant_takeaway_delivery_orders.sql",
       "0009_restaurant_table_move_merge.sql",
+      "0010_restaurant_bill_options.sql",
     ]
   );
 });
