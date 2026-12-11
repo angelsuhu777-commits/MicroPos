@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {
   assertItemRemovable, buildKotSnapshot, createRestaurantAccessMiddleware,
-  createRestaurantService, nextKotNumber, unsentQuantity, validateEditableQuantity
+  createRestaurantService, nextKotNumber, resolveMenuSelection, unsentQuantity, validateEditableQuantity
 } from "../src/restaurant.js";
 import { BUSINESS_MODE_MODULES, getVisibleModules } from "../../src/business-mode.js";
 
@@ -68,6 +68,8 @@ test("KOT number sequence and JSON snapshot quantities are correct", () => {
   assert.equal(snapshot.kot_number, "002");
   assert.equal(snapshot.items[0].quantity, 3);
   assert.equal(snapshot.items[0].note, "No sugar");
+  assert.equal(snapshot.items[0].variant, null);
+  assert.deepEqual(snapshot.items[0].addons, []);
 });
 
 test("cancellation KOT snapshot contains the required cancellation note", () => {
@@ -134,6 +136,85 @@ test("addItem snapshots product name and price at add time", async () => {
   const result = await service.addItem({ orgId, userId, orderId, body: { product_id: productId, quantity: 2 }, req: req() });
   assert.equal(result.item.product_name_snapshot, "Tea");
   assert.equal(result.item.unit_price_snapshot, "42.5000");
+});
+
+
+test("menu selection adds add-on prices to the chosen variant with exact decimal arithmetic", () => {
+  const variant = { id: "10000000-0000-4000-8000-000000000011", name: "Full", price: "80.0000" };
+  const group = { id: "10000000-0000-4000-8000-000000000012", name: "Extras", min_selections: 1, max_selections: 2 };
+  const addon = { id: "10000000-0000-4000-8000-000000000013", addon_group_id: group.id, group_name: "Extras", name: "Extra cheese", price: "12.5000" };
+  const selected = resolveMenuSelection({
+    product: { selling_price: "50.0000" },
+    variants: [variant], addonGroups: [group], addons: [addon],
+    variantId: variant.id, addonIds: [addon.id]
+  });
+  assert.equal(selected.unitPrice, "92.5000");
+  assert.equal(selected.variantSnapshot.name, "Full");
+  assert.equal(selected.addonsSnapshot[0].name, "Extra cheese");
+  assert.throws(() => resolveMenuSelection({
+    product: { selling_price: "50.0000" }, variants: [variant], addonGroups: [group],
+    addons: [], variantId: null, addonIds: []
+  }), error => error.code === "VARIANT_REQUIRED");
+  assert.throws(() => resolveMenuSelection({
+    product: { selling_price: "50.0000" }, addonGroups: [group],
+    addons: [], addonIds: []
+  }), error => error.code === "ADDON_SELECTION_INVALID");
+});
+
+test("addItem stores variant and add-on snapshots as a separately priced order line", async () => {
+  const variantId = "10000000-0000-4000-8000-000000000014";
+  const groupId = "10000000-0000-4000-8000-000000000015";
+  const addonId = "10000000-0000-4000-8000-000000000016";
+  const calls = [];
+  const client = {
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: orderId, status: "open" }] };
+      }
+      if (/select id,name,selling_price from products/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: productId, name: "Tea", selling_price: "50.0000" }] };
+      }
+      if (/select id from restaurant_product_option_sets/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: "option-set-id" }] };
+      }
+      if (/from restaurant_product_variants/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: variantId, name: "Full", price: "80.0000" }] };
+      }
+      if (/from restaurant_product_addon_groups/i.test(sql)) {
+        return { rowCount: 1, rows: [{ id: groupId, name: "Extras", min_selections: 1, max_selections: 1 }] };
+      }
+      if (/from restaurant_product_addons a/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          id: addonId, addon_group_id: groupId, group_name: "Extras",
+          name: "Extra cheese", price: "12.5000"
+        }] };
+      }
+      if (/insert into restaurant_order_items/i.test(sql)) {
+        return { rowCount: 1, rows: [{
+          id: itemId, order_id: orderId, product_id: productId,
+          unit_price_snapshot: params[4], variant_id: params[7],
+          variant_snapshot: JSON.parse(params[8]), addons_snapshot: JSON.parse(params[9])
+        }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {}
+  };
+  const service = createRestaurantService({ pool: { connect: async () => client } });
+  const result = await service.addItem({
+    orgId, userId, orderId,
+    body: { product_id: productId, quantity: 1, variant_id: variantId, addon_ids: [addonId], idempotency_key: "variant-order-key-1" },
+    req: req()
+  });
+  assert.equal(result.item.unit_price_snapshot, "92.5000");
+  assert.equal(result.item.variant_id, variantId);
+  assert.equal(result.item.variant_snapshot.name, "Full");
+  assert.equal(result.item.addons_snapshot[0].name, "Extra cheese");
+  assert.ok(calls.some(call => /update restaurant_orders set version=version\+1/i.test(call.sql)));
 });
 
 test("updateItem edits total quantity and removeItem deletes only unsent items", async () => {
@@ -608,6 +689,8 @@ test("Kitchen module is restaurant-only and Retail module list remains unchanged
   ]);
   assert.equal(BUSINESS_MODE_MODULES.retail.includes("kitchen"), false);
   assert.equal(BUSINESS_MODE_MODULES.restaurant.includes("kitchen"), true);
+  assert.equal(BUSINESS_MODE_MODULES.retail.includes("menu"), false);
+  assert.equal(BUSINESS_MODE_MODULES.restaurant.includes("menu"), true);
   const modules = BUSINESS_MODE_MODULES.restaurant.map((id) => ({ id }));
   const kitchenStaff = getVisibleModules({
     businessMode: "restaurant", modules, role: "cashier", permissions: ["kitchen"]
@@ -773,5 +856,18 @@ test("migration 0006 adds KOT status lifecycle and mirrors the database schema",
   assert.match(migration, /add column if not exists preparing_at timestamptz/i);
   assert.match(migration, /add column if not exists ready_at timestamptz/i);
   assert.match(migration, /add column if not exists served_at timestamptz/i);
+  assert.ok(schema.includes(migration.trim()));
+});
+
+test("migration 0007 adds menu option structures and mirrors database/schema.sql", async () => {
+  const migration = await fs.readFile(new URL("../migrations/0007_restaurant_menu_variants_addons.sql", import.meta.url), "utf8");
+  const schema = await fs.readFile(new URL("../../database/schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /create table if not exists restaurant_product_option_sets/i);
+  assert.match(migration, /create table if not exists restaurant_product_variants/i);
+  assert.match(migration, /create table if not exists restaurant_product_addon_groups/i);
+  assert.match(migration, /create table if not exists restaurant_product_addons/i);
+  assert.match(migration, /create table if not exists restaurant_product_option_requests/i);
+  assert.match(migration, /add column if not exists variant_snapshot jsonb/i);
+  assert.match(migration, /add column if not exists addons_snapshot jsonb/i);
   assert.ok(schema.includes(migration.trim()));
 });
