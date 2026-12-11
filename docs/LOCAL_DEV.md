@@ -201,5 +201,6 @@ The local seed adds T4-MOVE and T5-MERGE as empty walkthrough tables. These oper
 2. Add products, send every quantity to the kitchen, then choose a **Fixed amount** discount or **Percentage** discount. A percentage must be 100% or less; a fixed amount cannot exceed the bill subtotal.
 3. Optionally enter a discount reason, then select **Bill**. Confirm the invoice records the discount and the reason without changing the shared Retail sale endpoint.
 4. Record two payments against the billed order using different methods, for example cash and UPI. Open **View invoice** and confirm the payment breakdown lists each method and its collected amount.
-5. Select **58mm** or **80mm** receipt width and choose **Print bill**. In the browser print dialog, choose the matching thermal printer/paper size if it is configured.
-6. Confirm a partial payment keeps the table occupied; after the remaining balance is collected, the table is released. Retail Billing remains unchanged.
+5. Open **View invoice**. Confirm the saved discount reason appears on the invoice and the payment breakdown groups collected amounts by method (for example, cash and UPI).
+6. Select **58mm** or **80mm** receipt width and choose **Print bill**. In the browser print dialog, choose the matching thermal printer/paper size if it is configured.
+7. Confirm a partial payment keeps the table occupied; after the remaining balance is collected, the table is released. Retail invoice preview and A4 print behavior remain unchanged.
