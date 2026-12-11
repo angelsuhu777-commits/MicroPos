@@ -775,7 +775,7 @@ test("Restaurant inventory material creation and stock-in are organization-scope
       if(/select id from stores/i.test(sql))return {rowCount:1,rows:[{id:"store-a"}]};
       if(/select id from restaurant_raw_materials[\s\S]*lower\(trim\(name\)\)/i.test(sql))return {rowCount:0,rows:[]};
       if(/insert into restaurant_raw_material_balances/i.test(sql)&&/on conflict/i.test(sql)){
-        quantity=sql.includes("values($1,$2,$3,0)")?0:Number(params[3]);
+        quantity=params[3]===undefined?0:Number(params[3]);
         return {rowCount:1,rows:[]};
       }
       if(/insert into restaurant_raw_material_balances/i.test(sql))return {rowCount:1,rows:[]};
