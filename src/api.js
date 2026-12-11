@@ -77,6 +77,7 @@ export const api={
   users:()=>request("/api/users"),
   createUser:(body)=>request("/api/users",{method:"POST",body:JSON.stringify(body)}),
   updateUserRole:(id,role)=>request("/api/users/"+id+"/role",{method:"PATCH",body:JSON.stringify({role})}),
+  updateUserPermissions:(id,permissions)=>request("/api/users/"+id+"/permissions",{method:"PATCH",body:JSON.stringify({permissions})}),
   importPreview:(body)=>request("/api/imports/preview",{method:"POST",body:JSON.stringify(body)}),
   importCommit:(body)=>request("/api/imports/commit",{method:"POST",body:JSON.stringify(body)}),
   imports:()=>request("/api/imports"),

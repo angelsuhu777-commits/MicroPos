@@ -12,6 +12,12 @@ import {
   BUSINESS_MODE_MODULES,
   getVisibleModules
 } from "../../src/business-mode.js";
+import {
+  RESTAURANT_STAFF_PERMISSIONS,
+  validateRestaurantStaffPermissions,
+  normalizeRestaurantStaffPermissions,
+  updateRestaurantStaffPermissions
+} from "../src/staff-permissions.js";
 
 function readAllowedModes(source, filename) {
   const declaration = source.match(
@@ -35,6 +41,110 @@ test("server and frontend allowed business-mode lists match in source files", as
   assert.deepEqual(serverModes, ["retail", "restaurant"]);
   assert.deepEqual(frontendModes, serverModes);
   assert.deepEqual(SERVER_ALLOWED_BUSINESS_MODES, serverModes);
+});
+
+test("Restaurant staff permissions accept only unique allowlisted modules", () => {
+  assert.deepEqual(RESTAURANT_STAFF_PERMISSIONS, [
+    "billing","customers","inventory","tables","kitchen","reports"
+  ]);
+  assert.equal(validateRestaurantStaffPermissions(["billing","tables","kitchen"]), true);
+  assert.equal(validateRestaurantStaffPermissions([]), true);
+  assert.equal(validateRestaurantStaffPermissions(["unknown"]), false);
+  assert.equal(validateRestaurantStaffPermissions(["tables","tables"]), false);
+  assert.equal(validateRestaurantStaffPermissions("tables"), false);
+  assert.deepEqual(
+    normalizeRestaurantStaffPermissions(["reports","tables","invalid","tables"]),
+    ["tables","reports"]
+  );
+});
+
+test("staff permission update is organization-scoped, locks membership, saves allowlisted permissions and audits", async () => {
+  const calls = [];
+  let auditArgs;
+  const client = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      if (/select role,permissions from organization_users/i.test(sql)) {
+        return { rowCount: 1, rows: [{ role: "cashier", permissions: ["billing"] }] };
+      }
+      return { rowCount: 1, rows: [] };
+    }
+  };
+  const result = await updateRestaurantStaffPermissions({
+    client,
+    orgId: "organization-a",
+    targetUserId: "staff-a",
+    permissions: ["reports", "tables", "billing"],
+    writeAudit: async (before, after) => { auditArgs = { before, after }; }
+  });
+  assert.deepEqual(result, { permissions: ["billing", "tables", "reports"] });
+  assert.match(calls[0].sql, /for update/i);
+  assert.deepEqual(calls[0].values, ["organization-a"]);
+  assert.match(calls[1].sql, /organization_id=\$1 and user_id=\$2 for update/i);
+  assert.deepEqual(calls[1].values, ["organization-a", "staff-a"]);
+  assert.match(calls[2].sql, /update organization_users set permissions=\$1::jsonb where organization_id=\$2 and user_id=\$3/i);
+  assert.deepEqual(calls[2].values, ['["billing","tables","reports"]', "organization-a", "staff-a"]);
+  assert.deepEqual(auditArgs, {
+    before: { permissions: ["billing"] },
+    after: { permissions: ["billing", "tables", "reports"] }
+  });
+});
+
+test("staff permission update rejects Retail organizations and owner memberships", async () => {
+  for (const scenario of [
+    { mode: "retail", role: "cashier", code: "RESTAURANT_MODE_REQUIRED" },
+    { mode: "restaurant", role: "owner", code: "OWNER_PERMISSIONS_IMMUTABLE" }
+  ]) {
+    const client = {
+      async query(sql) {
+        if (/select business_mode from organizations/i.test(sql)) {
+          return { rowCount: 1, rows: [{ business_mode: scenario.mode }] };
+        }
+        if (/select role,permissions from organization_users/i.test(sql)) {
+          return { rowCount: 1, rows: [{ role: scenario.role, permissions: [] }] };
+        }
+        throw new Error("Unexpected database write for rejected permission change.");
+      }
+    };
+    await assert.rejects(
+      updateRestaurantStaffPermissions({
+        client, orgId: "organization-a", targetUserId: "member-a", permissions: ["tables"],
+        writeAudit: async () => { throw new Error("Audit must not run"); }
+      }),
+      error => error.code === scenario.code
+    );
+  }
+});
+
+test("staff permission update rejects missing organizations and memberships", async () => {
+  const noOrganization = {
+    async query() { return { rowCount: 0, rows: [] }; }
+  };
+  await assert.rejects(
+    updateRestaurantStaffPermissions({
+      client: noOrganization, orgId: "organization-a", targetUserId: "staff-a",
+      permissions: [], writeAudit: async () => {}
+    }),
+    error => error.code === "ORGANIZATION_NOT_FOUND"
+  );
+  const noMembership = {
+    async query(sql) {
+      if (/select business_mode from organizations/i.test(sql)) {
+        return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+  };
+  await assert.rejects(
+    updateRestaurantStaffPermissions({
+      client: noMembership, orgId: "organization-a", targetUserId: "staff-a",
+      permissions: [], writeAudit: async () => {}
+    }),
+    error => error.code === "NOT_FOUND"
+  );
 });
 
 test("missing and unknown organization modes safely default to retail", () => {

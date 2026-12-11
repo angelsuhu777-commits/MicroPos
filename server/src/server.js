@@ -18,6 +18,7 @@ import { recordCustomerPayment, sameCustomerPaymentRequest } from "./customer-pa
 import { hasCustomerFinancePermission } from "./ledger-permissions.js";
 import { normalizeBusinessMode, canChangeBusinessMode, validateBusinessModePayload, updateOrganizationBusinessMode } from "./business-mode.js";
 import { createRestaurantRouter } from "./restaurant.js";
+import { RESTAURANT_STAFF_PERMISSIONS, validateRestaurantStaffPermissions, updateRestaurantStaffPermissions } from "./staff-permissions.js";
 import { executeSaleTransaction } from "./sale.js";
 
 const { Pool } = pg;
@@ -1103,6 +1104,39 @@ app.patch("/api/users/:id/role",auth,roles("owner"),async function(req,res){
     await audit(pool,req,"update","user_role",req.params.id,null,{role:p.data.role});
     return ok(res,q.rows[0]);
   }catch(e){return fail(res,500,"ROLE_UPDATE_FAILED","Unable to update role.");}
+});
+
+app.patch("/api/users/:id/permissions",auth,roles("owner"),async function(req,res){
+  if(!requireDb(res))return;
+  const parsed=z.object({
+    permissions:z.array(z.string()).max(RESTAURANT_STAFF_PERMISSIONS.length)
+  }).safeParse(req.body);
+  if(!parsed.success||!validateRestaurantStaffPermissions(parsed.data?.permissions)) {
+    return fail(res,400,"VALIDATION_ERROR","Choose valid, non-duplicate Restaurant permissions.");
+  }
+  if(req.params.id===req.user.sub) {
+    return fail(res,400,"SELF_PERMISSION_CHANGE_BLOCKED","You cannot change your own staff permissions.");
+  }
+  try {
+    await ensureTeamPermissionsColumn();
+    const result=await runTx(async function(client){
+      return updateRestaurantStaffPermissions({
+        client,
+        orgId:req.user.orgId,
+        targetUserId:req.params.id,
+        permissions:parsed.data.permissions,
+        writeAudit:(before,after)=>audit(client,req,"update","team_user_permissions",req.params.id,before,after)
+      });
+    });
+    return ok(res,result);
+  } catch(error) {
+    if(error.code==="ORGANIZATION_NOT_FOUND")return fail(res,404,error.code,error.message);
+    if(error.code==="RESTAURANT_MODE_REQUIRED")return fail(res,403,error.code,error.message);
+    if(error.code==="NOT_FOUND")return fail(res,404,error.code,error.message);
+    if(error.code==="OWNER_PERMISSIONS_IMMUTABLE")return fail(res,400,error.code,error.message);
+    console.error(error);
+    return fail(res,500,"PERMISSIONS_UPDATE_FAILED","Unable to update staff permissions.");
+  }
 });
 
 app.post("/api/imports/preview",auth,roles("owner","admin","manager"),async function(req,res){
