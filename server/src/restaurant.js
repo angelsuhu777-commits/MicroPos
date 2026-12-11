@@ -417,6 +417,13 @@ export function createRestaurantAccessMiddleware({ pool, fail, requiredPermissio
   };
 }
 
+export function buildTokenDisplayStatus({ orderStatus, kotStatuses = [] }) {
+  if (orderStatus === "closed" || (kotStatuses.length > 0 && kotStatuses.every(status => status === "served"))) return "completed";
+  if (kotStatuses.includes("ready")) return "ready";
+  if (kotStatuses.includes("preparing")) return "preparing";
+  return "received";
+}
+
 export function createRestaurantService({ pool, executeSale, saleHelpers, ensureSaleSchema }) {
   return {
     async restaurantReports({ orgId, filters }) {
@@ -1636,6 +1643,41 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       };
     },
 
+    async listTokenDisplay(orgId) {
+      const result = await pool.query(
+        `select o.id,o.token_date,o.token_number,o.order_type,o.status order_status,o.created_at,
+          coalesce(array_agg(distinct k.status) filter(where k.id is not null),array[]::text[]) kot_statuses
+        from restaurant_orders o
+        left join restaurant_kots k on k.organization_id=o.organization_id and k.order_id=o.id
+        where o.organization_id=$1
+          and o.store_id=(
+            select s.id from stores s
+            where s.organization_id=o.organization_id and s.is_active=true
+            order by s.created_at,s.id limit 1
+          )
+          and o.token_date=(now() at time zone coalesce(
+            (select timezone from organizations where id=$1),'Asia/Kolkata'
+          ))::date
+          and o.order_type in ('takeaway','delivery')
+          and o.status<>'cancelled'
+        group by o.id
+        order by o.token_number asc,o.created_at asc
+        limit 300`,
+        [orgId]
+      );
+      return {
+        token_date: result.rows[0]?.token_date || null,
+        items: result.rows.map(row => ({
+          id: row.id,
+          token_date: row.token_date,
+          token_number: row.token_number,
+          order_type: row.order_type,
+          status: buildTokenDisplayStatus({ orderStatus: row.order_status, kotStatuses: row.kot_statuses || [] }),
+          created_at: row.created_at
+        }))
+      };
+    },
+
     async listKitchenKots(orgId) {
       const result = await pool.query(
         `select k.id,k.organization_id,k.order_id,k.table_id,k.kot_number,k.kot_type,k.kot_type kind,
@@ -1790,7 +1832,7 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   router.use((req, res, next) => {
     const requiredPermissions = req.path === "/reports"
       ? ["reports"]
-      : req.path.startsWith("/kitchen/")
+      : req.path.startsWith("/kitchen/") || req.path.startsWith("/tokens/")
         ? ["tables", "kitchen"]
         : ["tables"];
     return createRestaurantAccessMiddleware({ pool, fail, requiredPermissions })(req, res, next);
@@ -1906,6 +1948,8 @@ export function createRestaurantRouter({ pool, auth, fail, ok, executeSale, sale
   }, true));
   router.get("/orders/:orderId/invoice", endpoint((req) =>
     service.orderInvoice({ orgId: req.user.orgId, orderId: req.params.orderId })));
+  router.get("/tokens/display", endpoint((req) =>
+    service.listTokenDisplay(req.user.orgId)));
   router.get("/kitchen/kots", endpoint((req) =>
     service.listKitchenKots(req.user.orgId)));
   router.patch("/kitchen/kots/:id/status", endpoint((req) => {
