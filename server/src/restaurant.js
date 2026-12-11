@@ -398,7 +398,11 @@ export async function deductRestaurantRecipeMaterials(client, {
   );
   const required = new Map();
   for (const row of recipes.rows) {
-    const amountUnits = decimalToUnits(row.quantity_per_product) * quantities.get(row.product_id);
+    // Both operands use four decimal places; divide by the scale to keep the
+    // resulting ingredient quantity in NUMERIC(19,4) units (rounded half-up).
+    const amountUnits = (
+      decimalToUnits(row.quantity_per_product) * quantities.get(row.product_id) + 5000n
+    ) / 10000n;
     const existing = required.get(row.raw_material_id);
     if (existing) existing.quantityUnits += amountUnits;
     else required.set(row.raw_material_id, {
@@ -1884,8 +1888,10 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
             where organization_id=$1 and store_id=$2 and raw_material_id=$3 for update`,
           [orgId, storeId, materialId]
         );
-        const previous = Number(balance.rows[0]?.quantity || 0);
-        const next = previous + Number(body.quantity);
+        const previousUnits = decimalToUnits(balance.rows[0]?.quantity || "0");
+        const nextUnits = previousUnits + decimalToUnits(body.quantity);
+        const previous = Number(unitsToDecimal(previousUnits));
+        const next = unitsToDecimal(nextUnits);
         await client.query(
           `insert into restaurant_raw_material_balances(organization_id,store_id,raw_material_id,quantity)
             values($1,$2,$3,$4)
@@ -1908,7 +1914,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         );
         await audit(client, req, "stock_in", "restaurant_raw_material", materialId,
           { quantity: previous }, { quantity: next, reason: body.reason });
-        return { ...response, idempotent: false };
+        return { ...response, quantity: Number(next), idempotent: false };
       });
     },
 
