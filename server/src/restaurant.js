@@ -1670,11 +1670,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
       const clauses = ["r.organization_id=$1"];
       if (filters.reservation_date) {
         values.push(filters.reservation_date);
-        clauses.push(`r.reservation_date=${values.length}::date`);
+        clauses.push(`r.reservation_date=$${values.length}::date`);
       }
       if (filters.status) {
         values.push(filters.status);
-        clauses.push(`r.status=${values.length}`);
+        clauses.push(`r.status=$${values.length}`);
       }
       const result = await pool.query(
         `select r.id,r.store_id,r.table_id,r.customer_name,r.customer_phone,
