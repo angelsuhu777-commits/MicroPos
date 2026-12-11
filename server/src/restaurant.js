@@ -1684,6 +1684,11 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         left join restaurant_tables t
           on t.organization_id=r.organization_id and t.id=r.table_id
         where ${clauses.join(" and ")}
+          and r.store_id=(
+            select s.id from stores s
+            where s.organization_id=r.organization_id and s.is_active=true
+            order by s.created_at,s.id limit 1
+          )
         order by r.reservation_date,r.starts_at,r.created_at
         limit 300`,
         values
