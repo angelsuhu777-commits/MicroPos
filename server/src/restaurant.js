@@ -100,7 +100,12 @@ const cancelItemSchema = z.object({
 });
 const billOrderSchema = z.object({
   version: z.coerce.number().int().positive(),
+  discount_type: z.enum(["fixed", "percent"]).default("fixed"),
+  discount_value: z.coerce.number().finite().nonnegative().max(999999999999999).default(0),
+  discount_reason: z.string().trim().max(500).nullable().optional(),
   idempotency_key: z.string().trim().min(8).max(200)
+}).refine(body => body.discount_type !== "percent" || body.discount_value <= 100, {
+  message: "Percentage discount cannot exceed 100%.", path: ["discount_value"]
 });
 const kotStatusSchema = z.object({
   status: z.enum(["preparing", "ready", "served"])
@@ -1256,11 +1261,24 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         );
         if (!organization.rowCount) throw operationError("ORGANIZATION_NOT_FOUND", "Organization not found.");
 
+        const discountType = body.discount_type || "fixed";
+        const discountValue = body.discount_value ?? 0;
+        const billSubtotalUnits = billableItems.reduce((sum, item) =>
+          sum + decimalToUnits(item.unit_price) * decimalToUnits(item.quantity) / 10000n, 0n);
+        const requestedDiscountUnits = decimalToUnits(discountValue);
+        const discountUnits = discountType === "percent"
+          ? (billSubtotalUnits * requestedDiscountUnits + 500000n) / 1000000n
+          : requestedDiscountUnits;
+        if (discountUnits > billSubtotalUnits) {
+          throw operationError("DISCOUNT_EXCEEDS_SUBTOTAL",
+            "The fixed discount cannot exceed the bill subtotal.");
+        }
+        const discountTotal = unitsToDecimal(discountUnits);
         const saleRequest = {
           store_id: order.store_id,
           customer_id: order.customer_id || null,
           currency_code: organization.rows[0].currency_code || "INR",
-          discount_total: 0,
+          discount_total: discountTotal,
           payment_method: "cash",
           payment_amount: 0,
           payment_reference: null,
@@ -1269,6 +1287,20 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
+        await client.query(
+          `update invoices
+             set restaurant_discount_type=$3,
+                 restaurant_discount_value=$4::numeric,
+                 restaurant_discount_reason=$5,
+                 updated_at=now()
+           where organization_id=$1 and id=$2`,
+          [orgId, invoice.id, discountType, Number(discountValue).toFixed(4), body.discount_reason || null]
+        );
+        Object.assign(invoice, {
+          restaurant_discount_type: discountType,
+          restaurant_discount_value: Number(discountValue).toFixed(4),
+          restaurant_discount_reason: body.discount_reason || null
+        });
         // invoice_items has no durable line-number column. Validate the financial
         // multiset, then pair identical lines by stable item/line IDs for cosmetic labels.
         const invoiceLines = await client.query(
@@ -1505,11 +1537,26 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         [invoice.id]
       );
       const payments = await pool.query(
-        "select id,method,amount,currency_code,status,reference,created_at " +
-        "from payments where organization_id=$1 and invoice_id=$2 and status='paid' order by created_at,id",
+        `select id,method,amount,currency_code,status,reference,created_at
+           from payments
+          where organization_id=$1 and invoice_id=$2 and status='paid'
+          order by created_at,id`,
         [orgId, invoice.id]
       );
-      return { invoice, items: items.rows, payments: payments.rows };
+      const paymentBreakdown = new Map();
+      for (const payment of payments.rows) {
+        const method = String(payment.method || "other").toLowerCase();
+        const current = paymentBreakdown.get(method) || { method, amount: 0, count: 0 };
+        current.amount += Number(payment.amount || 0);
+        current.count += 1;
+        paymentBreakdown.set(method, current);
+      }
+      return {
+        invoice, items: items.rows, payments: payments.rows,
+        payment_breakdown: [...paymentBreakdown.values()].map(entry => ({
+          ...entry, amount: entry.amount.toFixed(4)
+        }))
+      };
     },
 
     async listKitchenKots(orgId) {

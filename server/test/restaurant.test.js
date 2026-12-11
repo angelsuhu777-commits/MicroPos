@@ -320,6 +320,7 @@ function billingQueryOrder(state) {
     if (/select \* from invoices where organization_id=\$1 and id=\$2 for update/i.test(query)) return "invoice_lock";
     if (/select \* from invoices where organization_id=\$1 and id=\$2/i.test(query)) return "invoice_by_id";
     if (/select currency_code from organizations where id=\$1/i.test(query)) return "organization_currency";
+    if (/update invoices\s+set restaurant_discount_type=\$3/i.test(query)) return "invoice_restaurant_discount";
     if (/select \* from payments where organization_id=\$1 and idempotency_key=\$2 for update/i.test(query)) return "payment_idempotency_check";
     if (/select greatest\(0::numeric, i\.grand_total/i.test(query)) return "replay_balance";
     if (/select i\.grand_total - greatest\(i\.paid_total/i.test(query)) return "outstanding_balance";
@@ -388,6 +389,10 @@ function billingFixture(options = {}) {
       }
       if (/select id,product_id,quantity,unit_price\s+from invoice_items/i.test(sql)) {
         return { rowCount: state.invoiceLines.length, rows: state.invoiceLines.map(line => ({ ...line })) };
+      }
+      if (/update invoices\s+set restaurant_discount_type=\$3/i.test(sql)) {
+        state.invoice = { ...state.invoice, restaurant_discount_type: params[2], restaurant_discount_value: params[3], restaurant_discount_reason: params[4] };
+        return { rowCount: 1, rows: [] };
       }
       if (/update invoice_items set description=\$2 where id=\$1/i.test(sql)) {
         state.descriptionUpdates.push({ id: params[0], description: params[1] });
@@ -522,8 +527,89 @@ test("billOrder reuses the shared sale transaction with snapshot prices and canc
   assert.ok(state.order.billed_at);
   assert.deepEqual(billingQueryOrder(state), [
     "begin", "organization_lock", "order_lock", "order_items_lock",
-    "bill_idempotency_check", "organization_currency", "invoice_line_match",
+    "bill_idempotency_check", "organization_currency", "invoice_restaurant_discount", "invoice_line_match",
     "order_billed", "audit", "invoice_items", "commit"
+  ]);
+});
+
+test("billOrder applies percentage discount and persists its reason without changing the shared sale path", async () => {
+  const { state, client, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 4, sent_quantity: 4, cancelled_quantity: 1, unit_price_snapshot: "25.0000"
+    }]
+  });
+  const invoice = {
+    id: invoiceId, invoice_number: "INV-DISCOUNT", idempotency_key: "restaurant-percent-discount", status: "issued",
+    currency_code: "INR", subtotal: "75.0000", discount_total: "18.7500",
+    tax_total: "0.0000", grand_total: "56.2500", paid_total: "0.0000",
+    tax_snapshot: { gst_enabled: false, tax_mode: "exclusive" }
+  };
+  let salePayload;
+  const result = await createRestaurantService({
+    pool,
+    executeSale: async (tx, request, payload) => {
+      assert.equal(tx, client);
+      salePayload = payload;
+      state.invoice = invoice;
+      return { invoice, idempotent: false };
+    },
+    saleHelpers: {}
+  }).billOrder({
+    orgId, orderId,
+    body: {
+      version: 3, discount_type: "percent", discount_value: 25,
+      discount_reason: "Lunch promotion", idempotency_key: "restaurant-percent-discount"
+    },
+    req: req()
+  });
+  assert.equal(salePayload.discount_total, "18.7500");
+  assert.equal(state.invoice.restaurant_discount_type, "percent");
+  assert.equal(state.invoice.restaurant_discount_value, "25.0000");
+  assert.equal(state.invoice.restaurant_discount_reason, "Lunch promotion");
+  assert.equal(result.order.status, "billed");
+});
+
+test("billOrder rejects a fixed discount greater than the item subtotal before creating an invoice", async () => {
+  const { state, pool } = billingFixture({
+    items: [{
+      id: itemId, product_id: productId, product_name_snapshot: "Tea",
+      quantity: 3, sent_quantity: 3, cancelled_quantity: 0, unit_price_snapshot: "25.0000"
+    }]
+  });
+  let saleCalls = 0;
+  await assert.rejects(
+    createRestaurantService({ pool, executeSale: async () => { saleCalls++; }, saleHelpers: {} })
+      .billOrder({
+        orgId, orderId,
+        body: { version: 3, discount_type: "fixed", discount_value: 75.01, idempotency_key: "restaurant-discount-too-large" },
+        req: req()
+      }),
+    error => error.code === "DISCOUNT_EXCEEDS_SUBTOTAL"
+  );
+  assert.equal(saleCalls, 0);
+  assert.equal(state.order.status, "open");
+});
+
+test("orderInvoice returns payment breakdown grouped by method", async () => {
+  const invoice = { id: invoiceId, restaurant_discount_reason: "Lunch promotion" };
+  const pool = {
+    async query(sql) {
+      if (/join invoices/i.test(sql)) return { rowCount: 1, rows: [invoice] };
+      if (/from invoice_items/i.test(sql)) return { rowCount: 0, rows: [] };
+      if (/from payments/i.test(sql)) return { rowCount: 3, rows: [
+        { method: "cash", amount: "20.0000" },
+        { method: "upi", amount: "30.0000" },
+        { method: "cash", amount: "5.0000" }
+      ] };
+      throw new Error("Unexpected invoice query: " + sql);
+    }
+  };
+  const result = await createRestaurantService({ pool }).orderInvoice({ orgId, orderId });
+  assert.equal(result.invoice.restaurant_discount_reason, "Lunch promotion");
+  assert.deepEqual(result.payment_breakdown, [
+    { method: "cash", amount: "25.0000", count: 2 },
+    { method: "upi", amount: "30.0000", count: 1 }
   ]);
 });
 
