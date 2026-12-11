@@ -70,6 +70,27 @@ const reservationStatusSchema = z.object({
   status: z.enum(["seated","completed","cancelled","no_show"]),
   version: z.coerce.number().int().positive()
 });
+const rawMaterialCreateSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  unit_code: z.enum(["g","kg","ml","l","pcs"]),
+  low_stock_threshold: z.coerce.number().finite().nonnegative().max(999999999999999),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const rawMaterialStockInSchema = z.object({
+  quantity: z.coerce.number().finite().positive().max(999999999999999),
+  reason: z.string().trim().min(1).max(300),
+  idempotency_key: z.string().trim().min(8).max(200)
+});
+const productRecipeSchema = z.object({
+  version: z.coerce.number().int().min(0),
+  idempotency_key: z.string().trim().min(8).max(200),
+  items: z.array(z.object({
+    raw_material_id: uuid,
+    quantity_per_product: z.coerce.number().finite().positive().max(999999999999999)
+  })).max(100)
+}).refine(body => new Set(body.items.map(item => item.raw_material_id)).size === body.items.length, {
+  message: "A raw material can appear only once in a recipe.", path: ["items"]
+});
 
 const restaurantOrderFiltersSchema = z.object({
   status: z.enum(["open","billed","closed","cancelled"]).optional(),
