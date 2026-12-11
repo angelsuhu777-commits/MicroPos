@@ -99,11 +99,6 @@ test("status is explicitly repository-only and reports the uninspected baseline"
     "utf8"
   );
   const takeawayChecksum = createHash("sha256").update(takeawayMigration, "utf8").digest("hex");
-  const takeawayMigration = await fs.readFile(
-    new URL("../migrations/0008_restaurant_takeaway_delivery_orders.sql", import.meta.url),
-    "utf8"
-  );
-  const takeawayChecksum = createHash("sha256").update(takeawayMigration, "utf8").digest("hex");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Migration directory: present/);
   assert.match(result.stdout, /Discovered repository migration files: 8/);
@@ -114,7 +109,6 @@ test("status is explicitly repository-only and reports the uninspected baseline"
   assert.ok(result.stdout.includes(`5: 0005_restaurant_payment_idempotency.sql ${paymentChecksum}`));
   assert.ok(result.stdout.includes(`6: 0006_restaurant_kitchen_display.sql ${kitchenChecksum}`));
   assert.ok(result.stdout.includes(`7: 0007_restaurant_menu_variants_addons.sql ${menuOptionsChecksum}`));
-  assert.ok(result.stdout.includes(`8: 0008_restaurant_takeaway_delivery_orders.sql ${takeawayChecksum}`));
   assert.ok(result.stdout.includes(`8: 0008_restaurant_takeaway_delivery_orders.sql ${takeawayChecksum}`));
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.match(result.stdout, /no PostgreSQL client, connection, migration-history query, or SQL execution/);
@@ -134,7 +128,6 @@ test("plan lists repository candidates only and does not infer pending migration
   assert.match(result.stdout, /5: 0005_restaurant_payment_idempotency\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /6: 0006_restaurant_kitchen_display\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /7: 0007_restaurant_menu_variants_addons\.sql [a-f0-9]{64}/);
-  assert.match(result.stdout, /8: 0008_restaurant_takeaway_delivery_orders\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /8: 0008_restaurant_takeaway_delivery_orders\.sql [a-f0-9]{64}/);
   assert.match(result.stdout, /Database state: NOT INSPECTED — baseline UNCLASSIFIED/);
   assert.doesNotMatch(result.stdout, /\b\d+ pending\b/i);
@@ -173,7 +166,7 @@ test("plan displays candidate filenames and checksums in repository order", asyn
   }
 });
 
-test("business mode, restaurant, payment, kitchen and menu migrations are discovered as versions 3 through 8", async () => {
+test("business mode, restaurant, payment, kitchen, menu and takeaway migrations are discovered as versions 3 through 8", async () => {
   const migrationsDirectory = fileURLToPath(
     new URL("../migrations/", import.meta.url)
   );
@@ -199,8 +192,12 @@ test("business mode, restaurant, payment, kitchen and menu migrations are discov
     (migration) => migration.filename === "0007_restaurant_menu_variants_addons.sql"
   );
   assert.equal(menuOptionsMigration?.version, 7);
+  const takeawayMigration = migrations.find(
+    (migration) => migration.filename === "0008_restaurant_takeaway_delivery_orders.sql"
+  );
+  assert.equal(takeawayMigration?.version, 8);
   assert.deepEqual(
     migrations.map((migration) => migration.version),
-    [1, 2, 3, 4, 5, 6, 7]
+    [1, 2, 3, 4, 5, 6, 7, 8]
   );
 });
