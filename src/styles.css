@@ -647,3 +647,11 @@ main{width:100%;max-width:1660px;margin-inline:auto}
 .restaurant-ready-badge{display:inline-flex;align-self:flex-start;width:max-content;padding:5px 8px;border-radius:7px;background:#dcf7e9;color:#13764d;font-size:10px;font-weight:850;letter-spacing:.03em}
 @media(max-width:1050px){.kitchen-columns{grid-template-columns:repeat(3,minmax(240px,1fr));overflow-x:auto;padding-bottom:8px}.kitchen-column{min-width:240px}}
 @media(max-width:700px){.kitchen-columns{grid-template-columns:1fr;overflow:visible}.kitchen-column{min-width:0}.kitchen-ticket{padding:14px}.kitchen-page .head-actions{width:auto}}
+
+/* Restaurant staff permission editor */
+.restaurant-permission-editor{min-width:220px;max-width:330px}
+.permission-checkbox-grid{display:grid;grid-template-columns:repeat(2,minmax(92px,1fr));gap:8px 12px}
+.permission-check{display:inline-flex;align-items:center;gap:7px;color:var(--text);font-size:11px;font-weight:650;cursor:pointer;white-space:nowrap}
+.permission-check input{width:15px;height:15px;margin:0;accent-color:var(--primary);cursor:pointer}
+.permission-check input:disabled{cursor:not-allowed}
+@media(max-width:700px){.restaurant-permission-editor{min-width:190px}.permission-checkbox-grid{grid-template-columns:repeat(2,minmax(80px,1fr));gap:8px}}
