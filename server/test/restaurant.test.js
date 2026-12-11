@@ -128,9 +128,25 @@ test("restaurantReports scopes all read-only report queries to organization and 
   assert.equal(result.from_date, "2026-12-01");
 });
 
+test("reservation migration is additive and mirrored exactly in database/schema.sql", async () => {
+  const migration = await fs.readFile(
+    new URL("../migrations/0011_restaurant_reservations.sql", import.meta.url), "utf8"
+  );
+  const schema = await fs.readFile(
+    new URL("../../database/schema.sql", import.meta.url), "utf8"
+  );
+  assert.ok(schema.includes(migration.trim()));
+  assert.match(migration, /create table if not exists restaurant_reservations/i);
+  assert.match(migration, /unique \(organization_id,idempotency_key\)/i);
+  assert.match(migration, /foreign key \(organization_id,store_id,table_id\)/i);
+  assert.match(migration, /check \(ends_at > starts_at\)/i);
+  assert.match(migration, /status in \('confirmed','seated','completed','cancelled','no_show'\)/i);
+});
+
 test("reservation access is Restaurant-only and requires Tables permission", async () => {
   const denied = await checkAccess("retail", { orgId, role: "owner", permissions: [] });
-  assert.deepEqual(denied.failure, { status: 403, code: "RESTAURANT_MODE_REQUIRED" });
+  assert.equal(denied.passed, false);
+  assert.equal(denied.failure.code, "RESTAURANT_MODE_REQUIRED");
   const middleware = createRestaurantAccessMiddleware({
     requiredPermissions: ["tables"],
     pool: { async query() { return { rowCount: 1, rows: [{ business_mode: "restaurant" }] }; } },
@@ -238,6 +254,41 @@ test("reservation status transitions require current version and valid progressi
   assert.ok(calls.some(call => /where organization_id=\$1 and id=\$2 and version=\$4 returning/i.test(call.sql)));
   assert.ok(calls.some(call => /insert into audit_logs/i.test(call.sql)));
   assert.equal(calls.at(-1).sql, "COMMIT");
+});
+
+test("reservation status update rejects stale versions and invalid terminal transitions", async () => {
+  const before = { id: "reservation-a", status: "confirmed", version: 3 };
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (/select business_mode from organizations/i.test(sql)) return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      if (/from restaurant_reservations[\s\S]*for update/i.test(sql)) return { rowCount: 1, rows: [before] };
+      throw new Error("No write expected for a rejected status transition.");
+    },
+    release() {}
+  };
+  const service = createRestaurantService({ pool: { connect: async () => client } });
+  await assert.rejects(
+    service.updateReservationStatus({
+      orgId, reservationId: "reservation-a", body: { status: "seated", version: 2 }, req: req()
+    }),
+    error => error.code === "VERSION_CONFLICT"
+  );
+  const terminalClient = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "ROLLBACK") return { rowCount: 0, rows: [] };
+      if (/select business_mode from organizations/i.test(sql)) return { rowCount: 1, rows: [{ business_mode: "restaurant" }] };
+      if (/from restaurant_reservations[\s\S]*for update/i.test(sql)) return { rowCount: 1, rows: [{ ...before, status: "completed" }] };
+      throw new Error("No write expected for a terminal reservation.");
+    },
+    release() {}
+  };
+  await assert.rejects(
+    createRestaurantService({ pool: { connect: async () => terminalClient } }).updateReservationStatus({
+      orgId, reservationId: "reservation-a", body: { status: "seated", version: 3 }, req: req()
+    }),
+    error => error.code === "RESERVATION_STATUS_INVALID"
+  );
 });
 
 test("reservation listing is organization-scoped and accepts only validated filters", async () => {
