@@ -227,7 +227,7 @@ test("Tables and Kitchen are present only in Restaurant; the Retail module list 
   ];
 
   assert.deepEqual(BUSINESS_MODE_MODULES.retail, retailModules);
-  const restaurantOnlyModules = ["tables", "orders", "kitchen", "token-display", "menu", "restaurant-reports"];
+  const restaurantOnlyModules = ["tables", "orders", "kitchen", "token-display", "reservations", "menu", "restaurant-reports"];
   assert.deepEqual(BUSINESS_MODE_MODULES.restaurant, [
     ...retailModules,
     ...restaurantOnlyModules
@@ -236,6 +236,18 @@ test("Tables and Kitchen are present only in Restaurant; the Retail module list 
     assert.equal(BUSINESS_MODE_MODULES.retail.includes(module), false, `Retail must not expose ${module}`);
     assert.equal(BUSINESS_MODE_MODULES.restaurant.includes(module), true);
   }
+});
+
+test("Reservations module is Restaurant-only and visible to Tables-permission staff", () => {
+  const modules = ["reservations", "tables", "token-display"].map(id => ({ id }));
+  const staff = getVisibleModules({
+    businessMode: "restaurant", modules, role: "cashier", permissions: ["tables"]
+  });
+  assert.deepEqual(staff.map(module => module.id), ["reservations", "tables"]);
+  const retail = getVisibleModules({
+    businessMode: "retail", modules, role: "owner", permissions: []
+  });
+  assert.deepEqual(retail, []);
 });
 
 test("visible modules preserve the original role permissions and apply the mode filter", () => {
