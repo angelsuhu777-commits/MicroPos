@@ -52,9 +52,13 @@ const restaurantOrderFiltersSchema = z.object({
   to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
   search: z.string().trim().max(100).optional()
 });
+const reportDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, "Use a valid calendar date.");
 const restaurantReportFiltersSchema = z.object({
-  from_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
-  to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
+  from_date: reportDate,
+  to_date: reportDate,
   order_type: z.enum(["dine_in","takeaway","delivery"]).optional()
 });
 const addItemSchema = z.object({
