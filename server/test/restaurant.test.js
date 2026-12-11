@@ -65,6 +65,20 @@ test("restaurant reports are available only in Restaurant mode", () => {
   }).map(module=>module.id);
   assert.ok(restaurant.includes("restaurant-reports"));
   assert.ok(restaurant.includes("reports"));
+  const staffReports = getVisibleModules({
+    businessMode: "restaurant",
+    modules: ["reports","restaurant-reports","tables"].map(id=>({id})),
+    role: "cashier",
+    permissions: ["reports"]
+  }).map(module=>module.id);
+  assert.deepEqual(staffReports, ["reports","restaurant-reports"]);
+  const staffTablesOnly = getVisibleModules({
+    businessMode: "restaurant",
+    modules: ["reports","restaurant-reports","tables"].map(id=>({id})),
+    role: "cashier",
+    permissions: ["tables"]
+  }).map(module=>module.id);
+  assert.ok(!staffTablesOnly.includes("restaurant-reports"));
   assert.ok(!retail.includes("restaurant-reports"));
   assert.ok(retail.includes("reports"));
 });
