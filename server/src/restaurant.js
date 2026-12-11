@@ -45,6 +45,10 @@ const serviceOrderSchema = z.object({
 }).refine(body => body.order_type !== "delivery" || Boolean(body.delivery_address?.trim()), {
   message: "Delivery address is required.", path: ["delivery_address"]
 });
+const reportDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}, "Use a valid calendar date.");
 const reservationCreateSchema = z.object({
   table_id: uuid.nullable().optional(),
   customer_name: z.string().trim().min(1).max(120),
@@ -74,10 +78,6 @@ const restaurantOrderFiltersSchema = z.object({
   to_date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
   search: z.string().trim().max(100).optional()
 });
-const reportDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
-  const parsed = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}, "Use a valid calendar date.");
 const restaurantReportFiltersSchema = z.object({
   from_date: reportDate,
   to_date: reportDate,
