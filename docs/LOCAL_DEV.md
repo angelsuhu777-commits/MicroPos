@@ -181,3 +181,15 @@ The menu editor is owner-only. Table staff can read active option configuration 
 8. Switch to Retail mode and confirm the Orders module is absent and server-side restaurant-mode checks still reject direct requests.
 
 No delivery charge or aggregator integration is included.
+
+
+## 14. Restaurant Phase 1C — move and merge table orders
+
+1. In Restaurant mode, open T1 and add an item. Send a KOT so the source order has a kitchen-history snapshot.
+2. Select **Move table** and choose the available **T4-MOVE** table. Confirm the order appears on T4-MOVE and the original KOT still shows its original table label.
+3. Open T1 and T2 separately, add items to both, and send KOTs. On the source order, choose **Merge order** and select the other open table.
+4. Confirm all source items appear in the destination order and the source table becomes available. Its earlier KOT history remains attached to the closed source order.
+5. Try a stale browser tab/version and confirm the operation is rejected with a refresh message. Try an occupied move destination and confirm it is rejected.
+6. Confirm the audit log records source and destination order/table changes. No invoice, payment, or shared POST /api/sales code is changed.
+
+The local seed adds T4-MOVE and T5-MERGE as empty walkthrough tables. These operations require open dine-in orders in the same store.

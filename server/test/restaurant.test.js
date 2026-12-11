@@ -1046,3 +1046,104 @@ test("service order list is organization scoped and uses parameterized filters",
   assert.match(captured.sql,/ilike \$4/);
   assert.deepEqual(captured.params,[orgId,"open","delivery","%Asha%"]);
 });
+
+
+const moveTargetTableId = "10000000-0000-4000-8000-000000000007";
+const mergeSourceOrderId = "10000000-0000-4000-8000-000000000008";
+const mergeTargetOrderId = "10000000-0000-4000-8000-000000000009";
+
+test("moveOpenOrder checks versions, locks both tables, and preserves KOT rows", async () => {
+  const calls=[];
+  const sourceTable={id:tableId,store_id:"store-a",version:2,table_number:"T1"};
+  const targetTable={id:moveTargetTableId,store_id:"store-a",version:3,table_number:"T2"};
+  const sourceOrder={id:orderId,table_id:tableId,order_type:"dine_in",status:"open",version:4};
+  const movedOrder={...sourceOrder,table_id:moveTargetTableId,version:5};
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/from restaurant_table_operation_requests/i.test(sql))return {rowCount:0,rows:[]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and id=\$2 for update/i.test(sql))return {rowCount:1,rows:[sourceOrder]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and id=\$2$/i.test(sql))return {rowCount:1,rows:[sourceOrder]};
+      if(/select \* from restaurant_tables/i.test(sql))return {rowCount:2,rows:[sourceTable,targetTable]};
+      if(/select id from restaurant_orders/i.test(sql))return {rowCount:0,rows:[]};
+      if(/update restaurant_orders/i.test(sql))return {rowCount:1,rows:[movedOrder]};
+      if(/update restaurant_tables/i.test(sql))return {rowCount:2,rows:[{...sourceTable,version:3},{...targetTable,version:4}]};
+      if(/insert into restaurant_table_operation_requests|insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected query: "+sql);
+    },
+    release(){}
+  };
+  const service=createRestaurantService({pool:{connect:async()=>client}});
+  const result=await service.moveOpenOrder({orgId,orderId,body:{
+    target_table_id:moveTargetTableId,order_version:4,source_table_version:2,
+    target_table_version:3,idempotency_key:"move-table-0001"
+  },req:req()});
+  assert.equal(result.order.table_id,moveTargetTableId);
+  assert.equal(result.order.version,5);
+  assert.ok(calls.some(call=>/order by id for update/i.test(call.sql)));
+  assert.ok(calls.some(call=>/insert into audit_logs/i.test(call.sql)));
+  assert.equal(calls.some(call=>/update restaurant_kots|delete from restaurant_kots/i.test(call.sql)),false);
+  assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("mergeOpenOrders transfers items, closes the source, and retains KOT history", async () => {
+  const calls=[];
+  const sourceTable={id:tableId,store_id:"store-a",version:2,table_number:"T1"};
+  const targetTable={id:moveTargetTableId,store_id:"store-a",version:3,table_number:"T2"};
+  const source={id:mergeSourceOrderId,table_id:tableId,order_type:"dine_in",status:"open",version:4};
+  const target={id:mergeTargetOrderId,table_id:moveTargetTableId,order_type:"dine_in",status:"open",version:6};
+  const client={
+    async query(sql,params=[]){
+      calls.push({sql,params});
+      if(["BEGIN","COMMIT","ROLLBACK"].includes(sql))return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/from restaurant_table_operation_requests/i.test(sql))return {rowCount:0,rows:[]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and id=any/i.test(sql))return {rowCount:2,rows:[source,target]};
+      if(/select \* from restaurant_tables/i.test(sql))return {rowCount:2,rows:[sourceTable,targetTable]};
+      if(/update restaurant_order_items/i.test(sql))return {rowCount:2,rows:[{id:itemId,order_id:mergeTargetOrderId}]};
+      if(/update restaurant_orders/i.test(sql)&&/status='closed'/i.test(sql))return {rowCount:1,rows:[{...source,status:"closed",version:5}]};
+      if(/update restaurant_orders/i.test(sql))return {rowCount:1,rows:[{...target,version:7}]};
+      if(/update restaurant_tables/i.test(sql))return {rowCount:2,rows:[{...sourceTable,version:3},{...targetTable,version:4}]};
+      if(/insert into restaurant_table_operation_requests|insert into audit_logs/i.test(sql))return {rowCount:1,rows:[]};
+      throw new Error("Unexpected query: "+sql);
+    },
+    release(){}
+  };
+  const service=createRestaurantService({pool:{connect:async()=>client}});
+  const result=await service.mergeOpenOrders({orgId,sourceOrderId:mergeSourceOrderId,body:{
+    target_order_id:mergeTargetOrderId,source_order_version:4,target_order_version:6,
+    source_table_version:2,target_table_version:3,idempotency_key:"merge-table-0001"
+  },req:req()});
+  assert.equal(result.source_order.status,"closed");
+  assert.equal(result.target_order.version,7);
+  assert.equal(result.moved_item_count,2);
+  assert.equal(result.kot_history_order_id,mergeSourceOrderId);
+  assert.ok(calls.some(call=>/update restaurant_order_items[\s\S]*order_id=\$3/i.test(call.sql)));
+  assert.equal(calls.some(call=>/update restaurant_kots|delete from restaurant_kots/i.test(call.sql)),false);
+  assert.equal(calls.filter(call=>/insert into audit_logs/i.test(call.sql)).length,4);
+  assert.equal(calls.at(-1).sql,"COMMIT");
+});
+
+test("moveOpenOrder rejects stale table versions before changing order state", async () => {
+  const sourceTable={id:tableId,store_id:"store-a",version:9,table_number:"T1"};
+  const targetTable={id:moveTargetTableId,store_id:"store-a",version:3,table_number:"T2"};
+  const sourceOrder={id:orderId,table_id:tableId,order_type:"dine_in",status:"open",version:4};
+  const client={
+    async query(sql){
+      if(sql==="BEGIN"||sql==="ROLLBACK")return {rowCount:0,rows:[]};
+      if(/select business_mode from organizations/i.test(sql))return {rowCount:1,rows:[{business_mode:"restaurant"}]};
+      if(/from restaurant_table_operation_requests/i.test(sql))return {rowCount:0,rows:[]};
+      if(/select \* from restaurant_orders where organization_id=\$1 and id=\$2$/i.test(sql))return {rowCount:1,rows:[sourceOrder]};
+      if(/select \* from restaurant_tables/i.test(sql))return {rowCount:2,rows:[sourceTable,targetTable]};
+      throw new Error("Unexpected query: "+sql);
+    },
+    release(){}
+  };
+  const service=createRestaurantService({pool:{connect:async()=>client}});
+  await assert.rejects(service.moveOpenOrder({orgId,orderId,body:{
+    target_table_id:moveTargetTableId,order_version:4,source_table_version:2,
+    target_table_version:3,idempotency_key:"move-stale-0001"
+  },req:req()}),error=>error.code==="VERSION_CONFLICT");
+});
