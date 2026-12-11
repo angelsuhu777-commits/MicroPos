@@ -28,7 +28,8 @@ export const BUSINESS_MODE_MODULES = Object.freeze({
     "tables",
     "orders",
     "kitchen",
-    "menu"
+    "menu",
+    "restaurant-reports"
   ])
 });
 
