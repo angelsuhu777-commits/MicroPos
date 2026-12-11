@@ -372,6 +372,92 @@ async function inTransaction(pool, orgId, callback) {
   }
 }
 
+async function deductRestaurantRecipeMaterials(client, {
+  orgId, storeId, billableItems, invoiceId, userId, req
+}) {
+  const quantities = new Map();
+  for (const item of billableItems) {
+    if (!item.product_id || Number(item.quantity) <= 0) continue;
+    const key = item.product_id;
+    quantities.set(key, (quantities.get(key) || 0) + Number(item.quantity));
+  }
+  if (!quantities.size) return [];
+  const productIds = [...quantities.keys()].sort();
+  const recipes = await client.query(
+    `select p.id product_id,ri.raw_material_id,m.name material_name,m.unit_code,
+      ri.quantity_per_product
+      from restaurant_product_recipe_items ri
+      join restaurant_product_recipes r
+        on r.organization_id=ri.organization_id and r.id=ri.recipe_id
+      join products p on p.organization_id=r.organization_id and p.id=r.product_id
+      join restaurant_raw_materials m
+        on m.organization_id=ri.organization_id and m.id=ri.raw_material_id and m.is_active=true
+      where ri.organization_id=$1 and p.id=any($2::uuid[])
+      order by ri.raw_material_id,p.id`,
+    [orgId, productIds]
+  );
+  const required = new Map();
+  for (const row of recipes.rows) {
+    const amount = Number(row.quantity_per_product) * quantities.get(row.product_id);
+    const existing = required.get(row.raw_material_id);
+    if (existing) existing.quantity += amount;
+    else required.set(row.raw_material_id, {
+      raw_material_id: row.raw_material_id, name: row.material_name,
+      unit_code: row.unit_code, quantity: amount
+    });
+  }
+  const deductions = [...required.values()].sort((a,b) =>
+    String(a.raw_material_id).localeCompare(String(b.raw_material_id)));
+  if (!deductions.length) return [];
+  const ids = deductions.map(item => item.raw_material_id);
+  const balances = await client.query(
+    `select b.raw_material_id,b.quantity
+      from restaurant_raw_material_balances b
+      where b.organization_id=$1 and b.store_id=$2 and b.raw_material_id=any($3::uuid[])
+      order by b.raw_material_id for update`,
+    [orgId, storeId, ids]
+  );
+  const available = new Map(balances.rows.map(row => [row.raw_material_id, Number(row.quantity)]));
+  for (const item of deductions) {
+    const current = available.get(item.raw_material_id) || 0;
+    if (current + 0.0000001 < item.quantity) {
+      throw Object.assign(operationError(
+        "INSUFFICIENT_RAW_MATERIAL",
+        "Not enough " + item.name + " to complete this bill.",
+        { raw_material_id: item.raw_material_id, material: item.name,
+          available: current, requested: item.quantity, unit_code: item.unit_code }
+      ), { material: item.name, available: current, requested: item.quantity, unit_code: item.unit_code });
+    }
+  }
+  for (const item of deductions) {
+    const current = available.get(item.raw_material_id) || 0;
+    const next = Number((current - item.quantity).toFixed(4));
+    await client.query(
+      `insert into restaurant_raw_material_balances
+        (organization_id,store_id,raw_material_id,quantity)
+        values($1,$2,$3,$4)
+        on conflict(organization_id,store_id,raw_material_id)
+        do update set quantity=excluded.quantity,
+          version=restaurant_raw_material_balances.version+1,updated_at=now()`,
+      [orgId, storeId, item.raw_material_id, next]
+    );
+    await client.query(
+      `insert into restaurant_raw_material_movements
+        (organization_id,store_id,raw_material_id,movement_type,quantity,
+         reference_type,reference_id,reason,created_by)
+        values($1,$2,$3,'recipe_deduction',$4,'invoice',$5,$6,$7)`,
+      [orgId, storeId, item.raw_material_id, -item.quantity, invoiceId,
+       "Restaurant recipe deduction for invoice " + invoiceId, userId]
+    );
+    await audit(client, req, "recipe_deduction", "restaurant_raw_material",
+      item.raw_material_id, { quantity: current }, { quantity: next, invoice_id: invoiceId });
+  }
+  return deductions.map(item => ({
+    raw_material_id: item.raw_material_id, name: item.name,
+    quantity: item.quantity, unit_code: item.unit_code
+  }));
+}
+
 async function audit(client, req, action, entityType, entityId, beforeData, afterData) {
   await client.query(
     "insert into audit_logs(organization_id,user_id,action,entity_type,entity_id,before_data,after_data,ip_address,user_agent) values($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9)",
@@ -1414,6 +1500,10 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
         };
         const created = await executeSale(client, req, saleRequest, saleHelpers);
         const invoice = created.invoice;
+        const recipeDeductions = await deductRestaurantRecipeMaterials(client, {
+          orgId, storeId: order.store_id, billableItems,
+          invoiceId: invoice.id, userId: req.user.sub, req
+        });
         await client.query(
           `update invoices
              set restaurant_discount_type=$3,
@@ -1509,6 +1599,7 @@ export function createRestaurantService({ pool, executeSale, saleHelpers, ensure
           order: updated.rows[0],
           invoice,
           items: invoiceItems.rows,
+          recipe_deductions: recipeDeductions,
           idempotent: Boolean(created.idempotent)
         };
       });
